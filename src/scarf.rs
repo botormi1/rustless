@@ -1,0 +1,44 @@
+//! Run's scarf: a short chain of points that trails behind him.
+//! Nobody animates it. It only follows his neck and falls, which shows his speed.
+
+use eframe::egui::{Pos2, Vec2, vec2};
+
+const LINKS: usize = 8;
+const LINK_LENGTH: f32 = 4.6;
+/// The part of its movement that cloth keeps from one time step to the next.
+const AIR_DRAG: f32 = 0.9;
+
+pub struct Scarf {
+    pub points: Vec<Pos2>,
+    before: Vec<Pos2>,
+    time: f32,
+}
+
+impl Scarf {
+    pub fn new(neck: Pos2) -> Self {
+        Self {
+            points: vec![neck; LINKS],
+            before: vec![neck; LINKS],
+            time: 0.0,
+        }
+    }
+
+    pub fn update(&mut self, dt: f32, neck: Pos2, floor: f32) {
+        self.time += dt;
+        for i in 1..LINKS {
+            // The distance moved since last time is the speed, so no speed is stored.
+            let movement = (self.points[i] - self.before[i]) * AIR_DRAG;
+            let flutter = (self.time * 9.0 - i as f32 * 0.9).sin() * movement.length() * 60.0;
+            self.before[i] = self.points[i];
+            self.points[i] += movement + vec2(0.0, 700.0 + flutter) * dt * dt;
+        }
+
+        // Pull every link back to its proper length, starting at the neck.
+        self.points[0] = neck;
+        for i in 1..LINKS {
+            let link: Vec2 = self.points[i] - self.points[i - 1];
+            self.points[i] = self.points[i - 1] + link.normalized() * LINK_LENGTH;
+            self.points[i].y = self.points[i].y.min(floor - 1.5);
+        }
+    }
+}
