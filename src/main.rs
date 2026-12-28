@@ -22,6 +22,7 @@ mod topbar;
 mod windows;
 mod world;
 
+use desktop::Desktop;
 use eframe::egui;
 use run::Run;
 use std::time::{Duration, Instant};
@@ -50,16 +51,13 @@ struct Options {
 struct App {
     top_bar: TopBar,
     options: Options,
-    /// The windows that the world was made from, in Run's own units.
-    windows: Option<Vec<egui::Rect>>,
-    /// The ledges that his eyes have found, also in his units.
-    things: Vec<egui::Rect>,
-    has_looked: bool,
+    /// What the world was made from.
+    desktop: Desktop,
+    /// What his eyes saw last. Only places, never a picture.
+    sight: Option<eyes::Sight>,
     last_picture: Instant,
     /// Has anybody touched the computer since then?
     was_touched: bool,
-    /// How high the Dock was at that moment.
-    dock_height: f32,
     world: World,
     run: Run,
     is_out: bool,
@@ -77,12 +75,10 @@ impl App {
         Self {
             top_bar,
             options,
-            windows: None,
-            things: vec![],
-            has_looked: false,
+            desktop: Desktop::default(),
+            sight: None,
             last_picture: Instant::now(),
             was_touched: false,
-            dock_height: 0.0,
             world,
             run,
             is_out: false,
@@ -132,35 +128,40 @@ impl App {
                 .collect()
         };
         let found = windows::find_windows();
-        let windows = Some(to_his_units(found.places));
+        let windows = to_his_units(found.places);
         // Looking is more work than asking, so he only does it when something may be new:
         // he has just come out, a window has moved, or you have touched something. And
         // while you type, the ground shouldn't change under him all the time.
         self.was_touched |= still_for < since_last_look;
         let rested = self.last_picture.elapsed() > TIME_BETWEEN_PICTURES;
-        let may_be_new = !self.is_out || windows != self.windows || (self.was_touched && rested);
-        let things = match self.top_bar.eyes_open {
-            true if may_be_new || !self.has_looked => {
-                self.last_picture = Instant::now();
-                self.was_touched = false;
-                to_his_units(eyes::look(&found.numbers))
-            }
-            true => self.things.clone(),
-            false => vec![],
+        let may_be_new =
+            !self.is_out || windows != self.desktop.windows || (self.was_touched && rested);
+        if !self.top_bar.eyes_open {
+            self.sight = None;
+        } else if may_be_new || self.sight.is_none() {
+            self.last_picture = Instant::now();
+            self.was_touched = false;
+            self.sight = Some(eyes::look(&found.numbers, found.dock_number));
+        }
+
+        let sight = self.sight.clone().unwrap_or_default();
+        let dock = found.dock.map(|dock| match sight.dock_sides {
+            // His eyes know better than a sum.
+            Some(sides) => egui::Rect::from_x_y_ranges(sides, dock.y_range()),
+            None => dock,
+        });
+        let desktop = Desktop {
+            size,
+            windows,
+            things: to_his_units(sight.things),
+            dock: to_his_units(dock.into_iter().collect()).pop(),
+            top_bar: (found.top_bar - corner.y).max(0.0) / draw::SCALE,
         };
-        let dock_height = windows::dock_height() / draw::SCALE;
-        self.has_looked = self.top_bar.eyes_open;
-        if size != self.world.size
-            || windows != self.windows
-            || things != self.things
-            || dock_height != self.dock_height
-        {
-            let places = windows.as_deref().unwrap_or_default();
-            self.world = desktop::world_from(places, &things, dock_height, size);
-            self.run.move_to(&self.world);
-            self.windows = windows;
-            self.things = things;
-            self.dock_height = dock_height;
+        if desktop != self.desktop {
+            let world = desktop::world_from(&desktop);
+            self.run.move_to(&self.world, &world);
+            self.world = world;
+            self.desktop = desktop;
         }
     }
 

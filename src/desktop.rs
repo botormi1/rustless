@@ -8,44 +8,71 @@ use eframe::egui::{Rect, Vec2, pos2, vec2};
 
 /// Free space above and below every ledge, so that he never gets stuck under one.
 const ROOM: f32 = STANDING_ROOM + 6.0;
+/// He is wider than his feet.
+const SHOULDER: f32 = 14.0;
+/// At the sides of the screen there must be room for his arms too.
+const SIDE: f32 = 26.0;
 const EDGE_THICKNESS: f32 = 4.0;
 const SHORTEST_LEDGE: f32 = 70.0;
 /// More would only keep the computer busy.
 const MOST_THINGS: usize = 90;
 const SHORTEST_POST: f32 = 130.0;
 
-/// `windows` go from front to back, in Run's own units. `things` are the upper edges of
-/// whatever his eyes have found: lines of text, buttons, icons. The Dock is as high as
-/// `dock_height`, or 0.0 when it is hidden or at the side.
-pub fn world_from(windows: &[Rect], things: &[Rect], dock_height: f32, size: Vec2) -> World {
-    let mut in_order = vec![];
-    if dock_height > 0.0 {
-        in_order.push(find_dock(dock_height, size));
+/// What the screen looks like, in Run's own units.
+#[derive(Clone, Default, PartialEq)]
+pub struct Desktop {
+    pub size: Vec2,
+    /// From front to back.
+    pub windows: Vec<Rect>,
+    /// The upper edges of whatever his eyes have found: lines of text, buttons, icons.
+    pub things: Vec<Rect>,
+    /// Nothing at all when it is hidden or at the side.
+    pub dock: Option<Rect>,
+    /// How high the bar at the top is. It is solid, and so is the Dock.
+    pub top_bar: f32,
+}
+
+pub fn world_from(desktop: &Desktop) -> World {
+    let size = desktop.size;
+    let mut solid = floor_around(desktop.dock, size);
+    solid.extend(desktop.dock);
+    if desktop.top_bar > 0.0 {
+        // With a little air, so that his hair stays clear of it.
+        let corner = pos2(size.x, desktop.top_bar + 4.0);
+        solid.push(Rect::from_min_max(pos2(0.0, -5.0), corner));
     }
-    let solid = in_order.len();
-    in_order.extend(windows);
-    let (mut boxes, posts) = visible_edges(&in_order, solid, size);
-    boxes.splice(0..0, in_order[..solid].iter().copied());
-    add_things(&mut boxes, things, size);
+    let in_order = [&solid[..], &desktop.windows].concat();
+    let (edges, posts) = visible_edges(&in_order, solid.len(), size);
+    let mut boxes = [solid, edges].concat();
+    add_things(&mut boxes, &desktop.things, size);
     World::new(size, &boxes, &posts, false)
 }
 
-/// macOS tells how high the Dock is, but not how wide. It is always in the middle, and
-/// nearly always at least this wide. The Dock is in front of him, so nobody can see him
-/// climb up behind it.
-fn find_dock(height: f32, size: Vec2) -> Rect {
-    let width = (6.0 * height).min(size.x * 0.9);
-    let corner = pos2((size.x - width) / 2.0, size.y - height);
-    Rect::from_min_size(corner, vec2(width, height))
+/// The floor is a little above the end of the screen, so that all of him can be seen. It
+/// stops at both sides of the Dock, with room for his shoulders.
+fn floor_around(dock: Option<Rect>, size: Vec2) -> Vec<Rect> {
+    let part =
+        |left: f32, right: f32| Rect::from_min_max(pos2(left, size.y - 10.0), pos2(right, size.y));
+    match dock {
+        Some(dock) => {
+            let left = part(SIDE, dock.left() - SHOULDER);
+            let right = part(dock.right() + SHOULDER, size.x - SIDE);
+            let mut parts = vec![left, right];
+            parts.retain(|part| part.width() > 100.0);
+            if parts.is_empty() { vec![dock] } else { parts }
+        }
+        None => vec![part(SIDE, size.x - SIDE)],
+    }
 }
 
 /// Turns things into thin ledges where there is still enough room for them. The lines of
 /// text in between are only wallpaper to him.
 fn add_things(ledges: &mut Vec<Rect>, things: &[Rect], size: Vec2) {
+    let highest = lowest_ceiling(ledges);
     let most = ledges.len() + MOST_THINGS;
     for thing in things {
         let y = thing.top();
-        if y < STANDING_ROOM || y > size.y - ROOM || ledges.len() >= most {
+        if y < highest || y > size.y - ROOM || ledges.len() >= most {
             continue;
         }
         let too_close = ledges.iter().filter(|l| (l.top() - y).abs() < ROOM);
@@ -60,15 +87,22 @@ fn add_things(ledges: &mut Vec<Rect>, things: &[Rect], size: Vec2) {
     }
 }
 
+/// Under the top bar there must be enough room to stand.
+fn lowest_ceiling(boxes: &[Rect]) -> f32 {
+    let bar = boxes.iter().find(|b| b.top() < 0.0);
+    bar.map_or(0.0, |bar| bar.bottom()) + STANDING_ROOM + 4.0
+}
+
 /// The first few areas are `solid` things in front of everything, and not windows.
 fn visible_edges(windows: &[Rect], solid: usize, size: Vec2) -> (Vec<Rect>, Vec<Post>) {
+    let highest = lowest_ceiling(&windows[..solid]);
     let mut ledges: Vec<Rect> = vec![];
     let mut posts: Vec<Post> = vec![];
     for (i, window) in windows.iter().enumerate().skip(solid) {
         let in_front = &windows[..i];
 
         for y in [window.top(), window.bottom()] {
-            if y < STANDING_ROOM || y > size.y - ROOM {
+            if y < highest || y > size.y - ROOM {
                 continue;
             }
             let covering = in_front.iter().filter(|w| w.top() < y && y < w.bottom());
@@ -76,7 +110,7 @@ fn visible_edges(windows: &[Rect], solid: usize, size: Vec2) -> (Vec<Rect>, Vec<
             let others = ledges.iter().chain(&windows[..solid]);
             let too_close = others.filter(|l| (l.top() - y).abs() < ROOM);
             taken.extend(too_close.map(|l| (l.left(), l.right())));
-            let whole = (window.left().max(0.0), window.right().min(size.x));
+            let whole = (window.left().max(SIDE), window.right().min(size.x - SIDE));
             for (left, right) in free_parts(whole, &taken, SHORTEST_LEDGE) {
                 let corners = [pos2(left, y), pos2(right, y + EDGE_THICKNESS)];
                 ledges.push(Rect::from_points(&corners));
@@ -91,7 +125,10 @@ fn visible_edges(windows: &[Rect], solid: usize, size: Vec2) -> (Vec<Rect>, Vec<
             let mut taken: Vec<(f32, f32)> = covering.map(|w| (w.top(), w.bottom())).collect();
             let too_close = posts.iter().filter(|post| (post.x - x).abs() < 30.0);
             taken.extend(too_close.map(|post| (post.top, post.bottom)));
-            let whole = (window.top().max(0.0), window.bottom().min(size.y));
+            let whole = (
+                window.top().max(highest - STANDING_ROOM),
+                window.bottom().min(size.y),
+            );
             for (top, bottom) in free_parts(whole, &taken, SHORTEST_POST) {
                 posts.push(Post { x, top, bottom });
             }
@@ -119,13 +156,23 @@ fn free_parts(whole: (f32, f32), taken: &[(f32, f32)], shortest: f32) -> Vec<(f3
 mod tests {
     use super::*;
     use crate::run::{Action, Run};
-    use eframe::egui::Pos2;
+    use crate::world::World;
 
     const SIZE: Vec2 = vec2(3024.0, 1964.0);
-    const DOCK: f32 = 128.0;
+    const TOP_BAR: f32 = 66.0;
 
     fn window(left: f32, top: f32, width: f32, height: f32) -> Rect {
         Rect::from_min_size(pos2(left, top) * 2.0, vec2(width, height) * 2.0)
+    }
+
+    fn desktop(windows: &[Rect]) -> Desktop {
+        Desktop {
+            size: SIZE,
+            windows: windows.to_vec(),
+            things: vec![],
+            dock: Some(window(490.0, 918.0, 532.0, 64.0)),
+            top_bar: TOP_BAR,
+        }
     }
 
     #[test]
@@ -141,58 +188,96 @@ mod tests {
         assert_eq!(side.top, front.bottom());
     }
 
-    /// Lives for a while on a screen, and returns the share of the tops that he saw.
-    fn share_seen(name: &str, windows: &[Rect], dock: f32) -> f32 {
-        let mut least = 1.0_f32;
+    /// Whatever he does, all of him stays on the visible part of the screen.
+    fn check_visible(run: &Run, desktop: &Desktop) {
+        let body = run.skeleton();
+        assert!(run.mind.flag.y > desktop.top_bar + 60.0 && run.mind.flag.y < SIZE.y - 4.0);
+        let limbs = [body.near_leg, body.far_leg, body.near_arm, body.far_arm];
+        let crown = body.head - vec2(0.0, 9.0);
+        for point in limbs.as_flattened().iter().chain([&body.head, &crown]) {
+            let seen = point.y > desktop.top_bar && point.y < desktop.size.y - 4.0;
+            let beside = point.x > 0.0 && point.x < desktop.size.x;
+            assert!(seen && beside, "{point} is off the screen");
+            if let Some(dock) = desktop.dock {
+                assert!(!dock.contains(run.mind.flag - vec2(0.0, 1.0)));
+                // Hands and feet may touch its front.
+                assert!(
+                    !dock.shrink(12.0).contains(*point),
+                    "{point} is in the Dock"
+                );
+            }
+        }
+        if let Some(dock) = desktop.dock {
+            let middle = [body.head, body.neck, body.hip];
+            // He may lean over its corner a little when he pulls himself up.
+            let inside = dock.shrink(4.0);
+            assert!(!middle.iter().any(|point| inside.contains(*point)));
+        }
+    }
+
+    /// Lives for half an hour. Returns the share of the tops that he saw, and the share
+    /// of his time in the busiest quarter of the screen height.
+    fn live(name: &str, desktop: &Desktop) -> (f32, f32) {
+        let (mut least, mut most) = (1.0_f32, 0.0_f32);
         for seed in 0..3 {
             fastrand::seed(seed);
-            let world = world_from(windows, &[], dock, SIZE);
+            let world = world_from(desktop);
             let mut run = Run::new(&world, 0.5);
-            let mut visits = vec![0; world.perches.len()];
-            let mut was_on = run.perch;
-            let (mut climbing, mut resting) = (0, 0);
-            const FRAMES: usize = 10 * 60 * 120;
+            let mut time_on = vec![0; world.perches.len()];
+            let mut heights = [0; 4];
+            let (mut flags, mut flag, mut ropes, mut was_rope) = ([0; 4], run.mind.flag, 0, false);
+            const FRAMES: usize = 30 * 60 * 120;
             for _ in 0..FRAMES {
                 run.update(1.0 / 120.0, &world);
-                assert!(Rect::from_min_size(Pos2::ZERO, SIZE).contains(run.position));
-                if run.perch != was_on {
-                    was_on = run.perch;
-                    visits[was_on] += 1;
+                check_visible(&run, desktop);
+                time_on[run.perch] += 1;
+                let quarter = |y: f32| ((y / SIZE.y * 4.0) as usize).min(3);
+                heights[quarter(run.position.y)] += 1;
+                if run.mind.flag != flag {
+                    flag = run.mind.flag;
+                    flags[quarter(flag.y)] += 1;
                 }
-                match run.action {
-                    Action::Climb { .. } => climbing += 1,
-                    Action::Act(gesture, _) if gesture.is_restful() => resting += 1,
-                    _ => {}
-                }
+                let is_rope = matches!(
+                    run.action,
+                    Action::ThrowRope { .. } | Action::FlyToRope { .. }
+                );
+                ropes += (is_rope && !was_rope) as i32;
+                was_rope = is_rope;
             }
-            let tops = world.boxes.len();
-            let seen = visits[..tops].iter().filter(|count| **count > 0).count();
+            let tops: Vec<usize> = world.destinations.clone();
+            let seen = tops.iter().filter(|top| time_on[**top] > 0).count();
+            let shares = heights.map(|count| count as f32 / FRAMES as f32);
             println!(
-                "{name}: {tops} tops, {} usable, visits {:?}, climbing {:.2}, resting {:.2}",
-                world.destinations.len(),
-                &visits[..tops],
-                climbing as f32 / FRAMES as f32,
-                resting as f32 / FRAMES as f32
+                "{name}: {} boxes, {} usable, {seen} seen, time from top to bottom {shares:.2?}, flags {flags:?}, ropes {ropes}",
+                world.boxes.len(),
+                tops.len(),
             );
-            least = least.min(seen as f32 / tops as f32);
+            least = least.min(seen as f32 / tops.len() as f32);
+            most = most.max(shares.into_iter().fold(0.0, f32::max));
         }
-        least
+        (least, most)
     }
 
     #[test]
-    fn he_gets_around_on_three_windows() {
-        let windows = [
+    fn he_gets_all_over_three_windows() {
+        let close = desktop(&[
             window(116.0, 494.0, 580.0, 384.0),
             window(843.0, 478.0, 580.0, 385.0),
             window(473.0, 50.0, 580.0, 385.0),
-        ];
-        assert_eq!(share_seen("three", &windows, DOCK), 1.0);
-        let with_wider_gaps = [
-            window(420.0, 118.0, 587.0, 259.0),
-            window(884.0, 596.0, 489.0, 231.0),
-            window(116.0, 493.0, 580.0, 385.0),
-        ];
-        assert_eq!(share_seen("wider gaps", &with_wider_gaps, DOCK), 1.0);
+        ]);
+        let wide_gaps = desktop(&[
+            window(420.0, 118.0, 586.0, 259.0),
+            window(884.0, 596.0, 488.0, 231.0),
+            window(116.0, 494.0, 580.0, 384.0),
+        ]);
+        for (name, desktop) in [("close", close), ("wide gaps", wide_gaps)] {
+            let (seen, busiest) = live(name, &desktop);
+            assert_eq!(seen, 1.0);
+            assert!(
+                busiest < 0.6,
+                "he spends {busiest} of his time at one height"
+            );
+        }
     }
 
     /// A page full of text, with paragraphs of different lengths.
@@ -204,32 +289,27 @@ mod tests {
             let place = pos2(left, 90.0 + 24.0 * i as f32);
             Rect::from_min_size(place, vec2(300.0 + (i * 37 % 11) as f32 * 90.0, 8.0))
         };
-        let things: Vec<Rect> = (0..75).map(line).collect();
-        let started = std::time::Instant::now();
-        let full = window(0.0, 33.0, 1512.0, 885.0);
-        let world = world_from(&[full], &things, DOCK, SIZE);
-        println!(
-            "text: {} tops, {} usable, {} perches, built in {:?}",
-            world.boxes.len(),
-            world.destinations.len(),
-            world.perches.len(),
-            started.elapsed()
-        );
-        assert!(world.destinations.len() * 10 > world.boxes.len() * 8);
-        let mut run = Run::new(&world, 0.5);
-        for i in 0..20 * 60 * 120 {
-            run.update(1.0 / 120.0, &world);
-            // Every now and then all of the text disappears, and he must cope.
-            if i % 9000 == 8999 {
-                let empty = world_from(&[full], &[], DOCK, SIZE);
-                run.move_to(&empty);
-                for _ in 0..1200 {
-                    run.update(1.0 / 120.0, &empty);
-                    assert!(run.velocity.y < 480.0);
-                }
-                run.move_to(&world);
+        let empty = desktop(&[window(0.0, 33.0, 1512.0, 885.0)]);
+        let full = Desktop {
+            things: (0..75).map(line).collect(),
+            ..empty.clone()
+        };
+        let (seen, busiest) = live("text", &full);
+        assert!(seen > 0.8 && busiest < 0.6);
+
+        // Every now and then all of the text disappears, and he must cope.
+        let worlds: [(World, &Desktop); 2] =
+            [(world_from(&full), &full), (world_from(&empty), &empty)];
+        let mut run = Run::new(&worlds[0].0, 0.5);
+        for i in 0..200 {
+            let (before, _) = &worlds[(i + 1) % 2];
+            let (world, desktop) = &worlds[i % 2];
+            run.move_to(before, world);
+            for _ in 0..fastrand::usize(200..3000) {
+                run.update(1.0 / 120.0, world);
+                check_visible(&run, desktop);
+                assert!(run.velocity.y < 480.0);
             }
-            assert!(Rect::from_min_size(Pos2::ZERO, SIZE).contains(run.position));
         }
     }
 
@@ -242,20 +322,27 @@ mod tests {
                 window(x, y, 380.0 + (i * 53.0) % 400.0, 250.0 + (i * 37.0) % 250.0)
             })
             .collect();
-        share_seen("nothing", &[], 0.0);
-        share_seen("only the dock", &[], DOCK);
-        share_seen("full", &[window(0.0, 33.0, 1512.0, 885.0)], DOCK);
-        share_seen("one", &[window(200.0, 90.0, 900.0, 780.0)], DOCK);
-        share_seen(
-            "side by side",
-            &[
-                window(0.0, 33.0, 756.0, 885.0),
-                window(756.0, 33.0, 756.0, 885.0),
-            ],
-            DOCK,
-        );
-        share_seen("real full screen", &[window(0.0, 0.0, 1512.0, 982.0)], 0.0);
-        share_seen("small", &[window(500.0, 300.0, 400.0, 300.0)], DOCK);
-        assert!(share_seen("mess", &mess, DOCK) > 0.5);
+        let whole = window(0.0, 0.0, 1512.0, 982.0);
+        let no_dock = Desktop {
+            dock: None,
+            ..desktop(&[whole])
+        };
+        let full_screen = Desktop {
+            top_bar: 0.0,
+            ..no_dock.clone()
+        };
+        let halves = [
+            window(0.0, 33.0, 756.0, 885.0),
+            window(756.0, 33.0, 756.0, 885.0),
+        ];
+        live("no windows", &desktop(&[]));
+        live("no dock", &no_dock);
+        live("full screen", &full_screen);
+        live("full", &desktop(&[window(0.0, 33.0, 1512.0, 885.0)]));
+        live("side by side", &desktop(&halves));
+        live("one", &desktop(&[window(200.0, 90.0, 900.0, 780.0)]));
+        live("small", &desktop(&[window(500.0, 300.0, 400.0, 300.0)]));
+        let (seen, _) = live("mess", &desktop(&mess));
+        assert!(seen > 0.8);
     }
 }

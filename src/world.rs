@@ -30,7 +30,7 @@ const HIGHEST_GRAB: f32 = 60.0;
 const HIGHEST_WALL_JUMP: f32 = 38.0;
 /// About three metres. Anything deeper needs a wall or a rope.
 const DEEPEST_DROP: f32 = 115.0;
-const DEEPEST_DROP_FROM_WALL: f32 = 80.0;
+const DEEPEST_DROP_FROM_WALL: f32 = 125.0;
 /// About seven metres of rope, from his hand to the hook.
 const ROPE_LENGTH: f32 = 260.0;
 const FASTEST_JUMP: f32 = 330.0;
@@ -137,7 +137,8 @@ pub struct Post {
 
 pub struct World {
     pub size: Vec2,
-    /// Box 0 is the floor. In screen coordinates, a bigger `y` is lower down.
+    /// Box 0 is the floor, or its left part when the Dock stands in the middle. In screen
+    /// coordinates, a bigger `y` is lower down.
     pub boxes: Vec<Rect>,
     /// True for the made-up course. The real things on a screen can be seen already, but
     /// made-up ones have to be drawn.
@@ -231,12 +232,10 @@ impl World {
     pub fn busy_screen(size: Vec2) -> Self {
         let scale = size / BUSY_SCREEN_SIZE;
         let place = |x: f32, y: f32| pos2(x * scale.x, y * scale.y);
-        let boxes: Vec<Rect> = BUSY_SCREEN
-            .iter()
-            .map(|[left, top, right, bottom]| {
-                Rect::from_min_max(place(*left, *top), place(*right, *bottom))
-            })
-            .collect();
+        let mut boxes = vec![Rect::from_min_max(pos2(0.0, size.y - 5.0), size.to_pos2())];
+        boxes.extend(BUSY_SCREEN.iter().map(|[left, top, right, bottom]| {
+            Rect::from_min_max(place(*left, *top), place(*right, *bottom))
+        }));
         let posts = BUSY_SCREEN_LINES.map(|x| Post {
             x: x * scale.x,
             top: 40.0,
@@ -245,11 +244,11 @@ impl World {
         Self::new(size, &boxes, &posts, true)
     }
 
+    /// The first box has to be the floor.
     pub fn new(size: Vec2, boxes: &[Rect], posts: &[Post], is_practice: bool) -> Self {
-        let floor = Rect::from_min_max(pos2(0.0, size.y - 5.0), size.to_pos2());
         let mut world = Self {
             size,
-            boxes: [&[floor], boxes].concat(),
+            boxes: boxes.to_vec(),
             is_practice,
             posts: posts.to_vec(),
             perches: vec![],
@@ -316,7 +315,8 @@ impl World {
             }
         }
         for (facing, x) in [(1.0, self.size.x), (-1.0, 0.0)] {
-            self.add_wall(facing, x, (40.0, self.size.y), self.size.y, None);
+            let top = self.ceiling() + 4.0;
+            self.add_wall(facing, x, (top, self.size.y), self.size.y, None);
         }
     }
 
@@ -678,6 +678,22 @@ impl World {
         above.map(|b| feet.y - b.bottom()).fold(feet.y, f32::min)
     }
 
+    /// The bottom of the top bar, if there is one. He can't get above that.
+    fn ceiling(&self) -> f32 {
+        let bar = self.boxes.iter().find(|b| b.top() <= 0.0);
+        bar.map_or(36.0, |bar| bar.bottom())
+    }
+
+    /// Is this the ground that goes all the way down, without a side to sit on?
+    pub fn is_floor(&self, perch: usize) -> bool {
+        self.perches[perch].first.y > self.size.y - 20.0
+    }
+
+    /// The lowest quarter of the screen: the floor, the Dock, and what hangs just above.
+    pub fn is_low(&self, perch: usize) -> bool {
+        self.perches[perch].first.y > self.size.y * 0.75
+    }
+
     fn hits_a_box(&self, area: Rect, except: Option<usize>) -> bool {
         let mut boxes = self.boxes.iter().enumerate();
         boxes.any(|(number, b)| Some(number) != except && b.intersects(area))
@@ -812,7 +828,9 @@ mod tests {
         for link in world.links.iter().flatten() {
             let drop = link.arrive.y - link.leave.y;
             match link.way {
-                Way::Jump | Way::LetGo => assert!(drop <= DEEPEST_DROP, "a drop of {drop}"),
+                Way::Jump | Way::LetGo => {
+                    assert!(drop <= DEEPEST_DROP_FROM_WALL, "a drop of {drop}");
+                }
                 Way::Swing(swing) => assert!(swing.length <= ROPE_LENGTH),
                 Way::PullUp | Way::LowerDown | Way::ClimbRope | Way::SlideDownRope => {}
             }

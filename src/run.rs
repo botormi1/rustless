@@ -146,18 +146,27 @@ impl Run {
 
     /// Puts him into a new world, because the windows have moved. If the ground is still
     /// there he hardly notices. If it is gone, he falls down to whatever is below.
-    pub fn move_to(&mut self, world: &World) {
+    pub fn move_to(&mut self, before: &World, world: &World) {
         let old_perch = self.perch;
         let feet = self.position;
         let below = |perch: &usize| {
             let top = &world.perches[*perch];
             let is_under_him = feet.x >= top.first.x - 6.0 && feet.x <= top.last.x + 6.0;
+            // The floor stops beside the Dock, but there he only needs to step aside.
+            let is_under_him = is_under_him || world.is_floor(*perch);
             top.is_top() && is_under_him && top.first.y > feet.y - 4.0
         };
-        // The floor goes all the way, so there is always something.
+        // There is always a floor.
         let perch = (0..world.perches.len()).filter(below);
         let height = |perch: usize| world.perches[perch].first.y;
-        let perch = perch.min_by(|a, b| height(*a).total_cmp(&height(*b)));
+        let aside = |perch: usize| {
+            let top = &world.perches[perch];
+            (feet.x.clamp(top.first.x, top.last.x) - feet.x).abs()
+        };
+        let perch = perch.min_by(|a, b| {
+            let price = |perch: usize| height(perch) + aside(perch);
+            price(*a).total_cmp(&price(*b))
+        });
         let perch = perch.unwrap_or(0);
         let ground = &world.perches[perch];
         let land = pos2(feet.x.clamp(ground.first.x, ground.last.x), ground.first.y);
@@ -165,7 +174,7 @@ impl Run {
         self.plan.clear();
         self.rope = None;
         self.perch = perch;
-        self.mind.look_again(world, perch, land);
+        self.mind.look_again(before, world, perch, land);
         let depth = land.y - feet.y;
         let was_busy = self.on_wall || !self.is_on_his_feet();
         self.on_wall = false;

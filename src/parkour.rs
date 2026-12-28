@@ -27,6 +27,8 @@ pub enum Landing {
 
 /// A gap that is worth a swing, about nine metres.
 const WIDE_GAP: f32 = 340.0;
+/// The price of climbing up or sliding down the rope.
+pub const ROPE_CLIMB: f32 = 25.0;
 /// Shorter flights than this leave no time for a trick.
 pub const TIME_FOR_A_TRICK: f32 = 0.38;
 
@@ -188,8 +190,7 @@ fn move_price(link: &Link, him: Condition) -> f32 {
                 + if dull { 20.0 } else { 0.0 }
         }
         // Climbing a rope is slow and hard, so only when nothing else goes up there.
-        Way::ClimbRope => 30.0 + 60.0 * (1.0 - him.rope_is_special),
-        Way::SlideDownRope => 20.0,
+        Way::ClimbRope | Way::SlideDownRope => ROPE_CLIMB,
     };
     // The freer his style, the more a whim can win over the shortest way.
     price + random_between(0.0, 0.3 + 1.2 * him.style)

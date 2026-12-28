@@ -9,7 +9,7 @@
 //! Only the places of ledges leave this file. Nothing is ever saved, logged or sent, and
 //! `Picture` and `RoughMap` are private, so no other file can get hold of them.
 
-use eframe::egui::{Rect, pos2};
+use eframe::egui::{Rangef, Rect, pos2};
 
 /// One patch of the map, in points. A letter is about as big, so a line of text becomes
 /// a plain bar that nobody can read.
@@ -124,26 +124,54 @@ pub fn ask_to_look() -> bool {
     core_graphics::access::ScreenCaptureAccess.request()
 }
 
-/// Looks at the screen once, and returns where things begin that he can stand on, in
-/// points. The numbers are those of the windows to look at.
+/// What he remembers after a look: only places, in points.
+#[derive(Clone, Default)]
+pub struct Sight {
+    /// Where things begin that he can stand on.
+    pub things: Vec<Rect>,
+    /// The left and the right end of the Dock.
+    pub dock_sides: Option<Rangef>,
+}
+
+/// Looks at the screen once. The numbers are those of the windows to look at.
 #[cfg(target_os = "macos")]
-pub fn look(windows: &[u32]) -> Vec<Rect> {
+pub fn look(windows: &[u32], dock: Option<u32>) -> Sight {
+    let dock: Vec<u32> = dock.into_iter().collect();
+    let things = with_picture(windows, |picture| RoughMap::of(picture).ledges());
+    let dock_sides = with_picture(&dock, find_sides);
+    Sight {
+        things: things.unwrap_or_default(),
+        dock_sides: dock_sides.flatten(),
+    }
+}
+
+/// The first and the last solid dot, in a row through the middle of the Dock.
+fn find_sides(picture: &Picture) -> Option<Rangef> {
+    let start = picture.height.checked_sub(30)? * picture.bytes_per_row;
+    let row = &picture.dots[start..start + picture.width * 4];
+    let is_solid = |x: &usize| row[x * 4 + 3] > 60;
+    let left = (0..picture.width).find(is_solid)?;
+    let right = (0..picture.width).rev().find(is_solid)?;
+    Some(Rangef::new(left as f32, right as f32 + 1.0))
+}
+
+/// Takes a picture, lets `find` use it, and throws it away.
+#[cfg(target_os = "macos")]
+fn with_picture<T>(windows: &[u32], find: impl Fn(&Picture) -> T) -> Option<T> {
     use core_foundation::array::CFArray;
     use core_graphics::display::CGDisplay;
     use core_graphics::window::kCGWindowImageNominalResolution as ONE_DOT_PER_POINT;
 
     if windows.is_empty() || !may_look() {
-        return vec![];
+        return None;
     }
     // macOS wants the numbers in the place where a list normally has pointers.
     let numbers: Vec<_> = windows.iter().map(|n| *n as usize as *const _).collect();
     let numbers = CFArray::<*const std::ffi::c_void>::from_copyable(&numbers);
     let screen = CGDisplay::main().bounds();
-    let Some(image) = CGDisplay::screenshot_from_windows(screen, numbers, ONE_DOT_PER_POINT) else {
-        return vec![];
-    };
+    let image = CGDisplay::screenshot_from_windows(screen, numbers, ONE_DOT_PER_POINT)?;
     if image.bits_per_pixel() != 32 {
-        return vec![];
+        return None;
     }
     let dots = image.data();
     let picture = Picture {
@@ -152,7 +180,7 @@ pub fn look(windows: &[u32]) -> Vec<Rect> {
         bytes_per_row: image.bytes_per_row(),
         dots: dots.bytes(),
     };
-    RoughMap::of(&picture).ledges()
+    Some(find(&picture))
     // `image` and `dots` end here, and the picture is gone.
 }
 
@@ -167,8 +195,8 @@ pub fn ask_to_look() -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn look(_windows: &[u32]) -> Vec<Rect> {
-    vec![]
+pub fn look(_windows: &[u32], _dock: Option<u32>) -> Sight {
+    Sight::default()
 }
 
 #[cfg(test)]

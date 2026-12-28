@@ -5,7 +5,7 @@
 
 use crate::parkour::{self, Condition, Landing};
 use crate::rope::Swing;
-use crate::world::{Link, STANDING_ROOM, Surface, Way, World, launch, random_between};
+use crate::world::{Link, Perch, STANDING_ROOM, Surface, Way, World, launch, random_between};
 use eframe::egui::{Pos2, pos2};
 use std::collections::VecDeque;
 
@@ -203,9 +203,17 @@ impl Mind {
         mind
     }
 
-    /// The world has changed, so his plans and memories of places are worth nothing.
-    pub fn look_again(&mut self, world: &World, here: usize, position: Pos2) {
-        self.last_visit = vec![self.clock - 60.0; world.perches.len()];
+    /// The world has changed, so his plans are worth nothing.
+    /// But he still knows where he has been.
+    pub fn look_again(&mut self, before: &World, world: &World, here: usize, position: Pos2) {
+        let visits = world.perches.iter().map(|perch| {
+            let is_same = |old: &Perch| {
+                old.surface == perch.surface && old.first.distance(perch.first) < 40.0
+            };
+            let old = before.perches.iter().position(is_same);
+            old.map_or(self.clock - 60.0, |old| self.last_visit[old])
+        });
+        self.last_visit = visits.collect();
         self.route.clear();
         self.destination = Destination {
             perch: here,
@@ -281,6 +289,7 @@ impl Mind {
     /// most fun way to get there.
     fn choose_destination(&mut self, world: &World, here: usize, position: Pos2) {
         let mut ideas = vec![];
+        let mut high_ideas = 0;
         for &perch in &world.destinations {
             let away_for = self.clock - self.last_visit[perch];
             let top = &world.perches[perch];
@@ -288,16 +297,22 @@ impl Mind {
             let place = pos2(x, top.first.y);
             let is_away = perch != here || (x - position.x).abs() > 500.0;
             if is_away && world.headroom(place) > STANDING_ROOM {
-                let appeal = away_for * random_between(0.3, 1.0);
+                let mut appeal = away_for * random_between(0.3, 1.0);
+                if world.is_low(perch) {
+                    // Down there he only passes through. The fun is higher up.
+                    appeal *= 0.15;
+                } else {
+                    high_ideas += 1;
+                }
                 ideas.push((appeal, Destination { perch, place }));
             }
         }
         ideas.sort_by(|a, b| b.0.total_cmp(&a.0));
 
         // Only the first few count. If he looked at them all, he would stay in one corner.
-        let few = (ideas.len() / 3).clamp(3, 10);
+        let few = (ideas.len() / 3).clamp(3, 10).min(high_ideas.max(1));
         // Places that need a climb up the rope have to wait until that is special again.
-        let climbs_rope = self.condition().rope_is_special >= 1.0 && fastrand::f32() < 0.2;
+        let climbs_rope = self.clock - self.last_rope > 60.0;
         let mut looked_at = 0;
         let mut least_boredom = f32::INFINITY;
         for (_, idea) in ideas {
@@ -306,13 +321,20 @@ impl Mind {
             let Some(route) = route else {
                 continue;
             };
-            let needs_rope = route.links.iter().any(|l| matches!(l.way, Way::ClimbRope));
+            let needs_rope = route
+                .links
+                .iter()
+                .any(|l| matches!(l.way, Way::ClimbRope | Way::SlideDownRope));
             if needs_rope && !climbs_rope {
                 continue;
             }
             // The longer he has been away from a place, the more he is willing to do.
             let away_for = self.clock - self.last_visit[idea.perch];
-            let boredom = route.boredom - away_for / 60.0;
+            let mut boredom = route.boredom - away_for / 60.0;
+            if needs_rope {
+                // There is no other way, and he has waited for this.
+                boredom -= parkour::ROPE_CLIMB / (route.links.len() as f32 + 1.0);
+            }
             if boredom < least_boredom {
                 least_boredom = boredom;
                 self.destination = idea;
@@ -476,6 +498,7 @@ impl Mind {
                 });
             }
             Way::SlideDownRope => {
+                self.last_rope = self.clock;
                 plan.push(Step::HoldRope);
                 plan.push(Step::ClimbTo(link.arrive.y - 25.0));
                 plan.push(Step::LetGo(leap));
@@ -542,8 +565,8 @@ impl Mind {
             plan.push(Step::Act(Gesture::Sit, random_between(2.0, 4.0)));
             plan.push(Step::Act(Gesture::Nap, long * 1.2));
             plan.push(Step::Act(Gesture::Stretch, 4.4));
-        } else if here != 0 && fastrand::f32() < 0.6 {
-            // Sit with his legs over the nearest side. The floor (perch 0) has none.
+        } else if !world.is_floor(here) && fastrand::f32() < 0.6 {
+            // Sit with his legs over the nearest side. The floor has none.
             let top = &world.perches[here];
             let to_the_right = position.x > (top.first.x + top.last.x) / 2.0;
             let (x, direction) = if to_the_right {
