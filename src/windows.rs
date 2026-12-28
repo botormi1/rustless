@@ -1,5 +1,6 @@
 //! Asks the system where the open windows and the Dock are. Only their places and sizes:
-//! never what is in them, what they are called, or a picture of the screen.
+//! never what is in them, what they are called, or a picture of the screen. For the width of
+//! the Dock he counts its icons.
 
 use eframe::egui::Rect;
 

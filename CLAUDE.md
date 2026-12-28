@@ -25,6 +25,9 @@ A native Rust desktop character called Run. macOS first, Windows later.
 - Run is peak human, not superhuman. The limits for jumps and drops are at the top of
   `world.rs`, in his own units: he is 67 units tall, so a metre is about 38 units.
 - `windows.rs` holds the only `unsafe` line, because macOS lists its windows in C. It
-  must only ever read places and sizes, never titles or pictures.
+  must only ever read places and sizes, never titles or pictures. It counts the icons in
+  the Dock, and the names of those apps never leave the counting.
+- All of Run and the flag stay in sight: never below the floor, in the Dock or in the top
+  bar. `desktop.rs` tests this for every moment on many screens.
 - Keep him light: under 1% of a core while he hides, and no more than 60 pictures a
   second while he is out. Build with a few cores (`.cargo/config.toml`).

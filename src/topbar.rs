@@ -3,6 +3,7 @@
 //! From here you can choose how long Run waits before he comes out, or send him home.
 
 use crate::eyes;
+use crate::start::{Settings, ask_about_eyes};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
@@ -25,26 +26,39 @@ pub struct TopBar {
     choices: Vec<CheckMenuItem>,
     quit: MenuItem,
     look: CheckMenuItem,
-    /// The chosen waiting time in seconds.
-    pub wait: f32,
-    /// May he look at the screen, or only ask where the windows are?
+    pub settings: Settings,
+    /// Can he look at the screen now, or only ask where the windows are?
     pub eyes_open: bool,
 }
 
 impl TopBar {
     pub fn new() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let settings = Settings::load().unwrap_or_else(|| {
+            // His very first time here.
+            let settings = Settings {
+                wait: WAITS[0].1,
+                eyes: ask_about_eyes(),
+            };
+            settings.save();
+            if settings.eyes {
+                eyes::ask_to_look();
+            }
+            settings
+        });
+        let eyes_open = settings.eyes && eyes::may_look();
+
         let menu = Menu::new();
         menu.append(&MenuItem::new("Run comes out", false, None))?;
         let mut choices = vec![];
-        for (i, (text, _)) in WAITS.iter().enumerate() {
-            let choice = CheckMenuItem::new(text, true, i == 0, None);
+        for (text, wait) in WAITS {
+            let choice = CheckMenuItem::new(text, true, wait == settings.wait, None);
             menu.append(&choice)?;
             choices.push(choice);
         }
-        let look = CheckMenuItem::new("Climb on text and icons too", true, false, None);
+        let look = CheckMenuItem::new("Climb on text and icons too", true, eyes_open, None);
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&look)?;
-        let quit = MenuItem::new("Send Run home (quit)", true, None);
+        let quit = MenuItem::new("Quit Rustless", true, None);
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&quit)?;
 
@@ -59,8 +73,8 @@ impl TopBar {
             choices,
             quit,
             look,
-            wait: WAITS[0].1,
-            eyes_open: false,
+            settings,
+            eyes_open,
         })
     }
 
@@ -71,17 +85,19 @@ impl TopBar {
                 return true;
             }
             if click.id == *self.look.id() {
-                // Ticking it is the only thing that makes macOS ask for permission.
-                self.eyes_open = !self.eyes_open && eyes::ask_to_look();
+                // macOS only asks for permission after a click like this one.
+                self.settings.eyes = !self.eyes_open;
+                self.eyes_open = self.settings.eyes && eyes::ask_to_look();
             }
             let chosen = self.choices.iter().position(|c| *c.id() == click.id);
             if let Some(chosen) = chosen {
-                self.wait = WAITS[chosen].1;
+                self.settings.wait = WAITS[chosen].1;
                 for (i, choice) in self.choices.iter().enumerate() {
                     choice.set_checked(i == chosen);
                 }
             }
             self.look.set_checked(self.eyes_open);
+            self.settings.save();
         }
         false
     }

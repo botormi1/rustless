@@ -47,10 +47,13 @@ been there.
 ## What he sees
 
 Out of the box, Run only knows how long ago you last touched the mouse or keyboard, and
-where your windows and the Dock are. That is all he needs to run along their edges.
+where your windows and the Dock are. macOS doesn't tell how wide the Dock is, so he counts
+its icons: the apps you keep there and the ones that are open. That is all he needs to run
+along the edges.
 
-If you tick "Climb on text and icons too" in his menu, he also gets eyes. macOS then asks
-you whether he may record the screen. If you say no, he carries on with the edges. If you
+The first time you start him, he asks whether he may climb on text and icons too. You can
+change your mind in his menu. If you say yes, he gets eyes, and macOS asks you whether he
+may record the screen. If you say no, he carries on with the edges. If you
 say yes, this happens each time he looks:
 
 1. macOS hands him one picture of your windows and desktop icons, in memory.
@@ -85,7 +88,10 @@ cargo run -- --style 1.0
 
 Then take your hands off the mouse and the keyboard. Run only comes out when he thinks
 you have left, and one touch makes him vanish. For now he waits 3 seconds. Click the
-little runner in the top bar to make him more patient, or to send him home.
+little runner in the top bar to make him more patient, or to quit.
+
+There is only ever one Run. If you start him again, the new one takes over from the old
+one.
 
 Want to film him? Choose "Always, even while you work" in the same menu. He stays out,
 and your clicks go straight through him.
@@ -94,10 +100,11 @@ Want him to climb on text and icons? Build him as a Mac app of his own first, so
 permission belongs to him alone and not to your whole Terminal:
 
 ```bash
-./make-app.sh && open target/Rustless.app
+./make-app.sh
 ```
 
-He doesn't need the Terminal any more after that. macOS sees every new build as a new app,
+Then double-click `Rustless.app` in the `target` folder. He doesn't need the Terminal any
+more after that, and you can drag him to wherever you keep your apps. macOS sees every new build as a new app,
 so it will ask you again after an update.
 
 Want to see the course from the picture? Send him to practice:
@@ -121,10 +128,11 @@ He lives on macOS. A holiday home on Windows is planned.
 | `src/pose.rs` | Where his knees go |
 | `src/scarf.rs` | The scarf. It has its own file. It earned it |
 | `src/recorded.rs` | How real people run, wave and yawn, from the files in `src/moves` |
-| `src/windows.rs` | Asks where your windows and the Dock are, and nothing else |
+| `src/windows.rs` | Asks where your windows are, and how big the Dock is |
 | `src/eyes.rs` | Takes a look at the screen, and forgets the picture at once |
 | `src/desktop.rs` | Turns windows into things to climb |
 | `src/draw.rs` | Paints everything |
+| `src/start.rs` | Makes sure there is only one Run, and remembers what you chose |
 | `src/topbar.rs` | The little runner in the top bar, and his menu |
 
 New here? Start with `src/main.rs`, then read `src/mind.rs`.

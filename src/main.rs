@@ -18,6 +18,7 @@ mod recorded;
 mod rope;
 mod run;
 mod scarf;
+mod start;
 mod topbar;
 mod windows;
 mod world;
@@ -189,7 +190,7 @@ impl eframe::App for App {
         // the count starts at zero again. If the system can't tell, he stays hidden. When
         // he may always be out, there is nothing to wait for.
         let still_for = get_idle_time().map_or(0.0, |time| time.as_secs_f32());
-        let wait = self.top_bar.wait - still_for;
+        let wait = self.top_bar.settings.wait - still_for;
         if wait > 0.0 {
             self.is_out = false;
             let next_peek = Duration::from_secs_f32(wait.clamp(0.05, 0.5));
@@ -233,6 +234,7 @@ fn style_from_command_line() -> f32 {
 }
 
 fn main() -> eframe::Result {
+    start::replace_the_old_one();
     let options = Options {
         style: style_from_command_line(),
         practice: std::env::args().any(|word| word == "--practice"),

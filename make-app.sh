@@ -26,4 +26,4 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 # Signed without a paid Apple account, which is enough for the Mac that built him.
 codesign --force --sign - "$app"
-echo "Built $app"
+echo "Built $app. Double-click it in the Finder to start Run."
