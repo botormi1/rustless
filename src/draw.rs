@@ -2,7 +2,7 @@
 
 use crate::run::Run;
 use crate::world::World;
-use eframe::egui::{Color32, Painter, Pos2, Stroke, pos2, vec2};
+use eframe::egui::{Color32, Painter, Pos2, Shape, Stroke, StrokeKind, vec2};
 
 const LINE: Color32 = Color32::from_rgb(150, 150, 150);
 const INK: Color32 = Color32::from_rgb(38, 42, 54);
@@ -11,18 +11,25 @@ const FAR_INK: Color32 = Color32::from_rgb(98, 104, 120);
 const SCARF: Color32 = Color32::from_rgb(222, 68, 52);
 /// His eye, and a thin outline that keeps him visible on dark windows.
 const PALE: Color32 = Color32::from_rgb(247, 245, 240);
+const FLAG: Color32 = Color32::from_rgb(240, 170, 40);
 const OUTLINE: f32 = 2.4;
 
 /// Everything that isn't drawn stays see-through, so the desktop shows behind it.
 pub fn scene(painter: &Painter, world: &World, run: &Run) {
-    for platform in &world.platforms {
-        let ends = [
-            pos2(platform.left, platform.y),
-            pos2(platform.right, platform.y),
-        ];
-        painter.line_segment(ends, Stroke::new(2.0, LINE));
+    for area in &world.boxes {
+        painter.rect_stroke(*area, 3.0, Stroke::new(1.5, LINE), StrokeKind::Inside);
     }
+    flag(painter, run.mind.destination.place);
     figure(painter, run);
+}
+
+/// A small flag marks the place he is trying to reach.
+fn flag(painter: &Painter, foot: Pos2) {
+    let top = foot - vec2(0.0, 26.0);
+    painter.line_segment([foot, top], Stroke::new(3.5, PALE));
+    painter.line_segment([foot, top], Stroke::new(1.8, FAR_INK));
+    let cloth = vec![top, top + vec2(15.0, 5.0), top + vec2(0.0, 10.0)];
+    painter.add(Shape::convex_polygon(cloth, FLAG, Stroke::new(1.0, PALE)));
 }
 
 fn figure(painter: &Painter, run: &Run) {

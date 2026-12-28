@@ -4,6 +4,7 @@ A native Rust desktop character called Run. macOS first, Windows later.
 
 - Run must feel alive: no fixed loops. Feelings in `mind.rs` choose what he does,
   and poses are worked out in code in `pose.rs`. No sprites or Blender.
+- Run always travels to a destination and has fun along the way.
 - The mind only makes plans. The body in `run.rs` carries them out.
 - Keep the code easy to read for people new to Rust. Prefer plain, simple Rust with
   clear names and short comments. Avoid macros, clever generics and `unsafe`.

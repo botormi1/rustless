@@ -1,14 +1,35 @@
 # Rustless
 
-Run is a small, restless character who treats your screen as an obstacle course.
-Nothing he does is a recorded animation or a fixed loop. He gets curious, bored and
-tired, decides what to do about it, and his body works out how to move.
+**Your windows were never just windows. They were always parkour.**
 
-Run lives in a see-through layer above your windows, and your clicks pass straight
-through him. For now he runs on made-up platforms. Next, your real windows become
-his obstacle course.
+![Run climbing, flipping and rolling across a made-up desktop](media/run.gif)
 
-## Try it
+This is Run. He has a red scarf, no job and somewhere to be. Specifically, wherever
+that little flag is. When he gets there he throws a tiny party, and then the flag
+moves. He has not noticed the pattern. Please don't tell him.
+
+## Things Run can do
+
+- Sprint across your spreadsheet as if it owed him money
+- Jump, and flip when he thinks nobody is watching (he thinks you're watching)
+- Climb the side of your screen, for lack of a door
+- Pull himself up onto a paragraph
+- Stare into the abyss between two windows
+- Get completely exhausted, sit with his legs over the edge and take a nap
+
+He is restless, not tireless. We've all been there.
+
+## Things Run can't do
+
+- **Loop.** Nothing here is a recorded animation. He gets restless, tired and out
+  of breath, makes his own plans, and his body works out how to move. We don't know
+  what he'll do next either.
+- **Snoop.** He doesn't look at your screen. The boxes he climbs are made up for
+  now. When he meets your real windows, he only needs to know where their edges are.
+  What's inside is your business, and he is far too busy anyway.
+- **Get in your way.** Clicks go straight through him. He doesn't mind.
+
+## Let him out
 
 Install [Rust](https://rustup.rs), then run this in the project folder:
 
@@ -16,28 +37,29 @@ Install [Rust](https://rustup.rs), then run this in the project folder:
 cargo run
 ```
 
-To send him home, press Ctrl+C in the same terminal.
+To send him home, press Ctrl+C in the same terminal. He'll be fine.
 
-## How it fits together
+He lives on macOS. A Windows holiday home is planned.
+
+## What's inside his head (and the rest of him)
 
 | File | What it does |
 | --- | --- |
-| `src/main.rs` | Opens the window and keeps time |
-| `src/world.rs` | The platforms, and which jumps are possible |
-| `src/mind.rs` | His feelings, and the plans he makes |
-| `src/run.rs` | His body, carrying out those plans |
-| `src/pose.rs` | How his body looks at each moment |
-| `src/scarf.rs` | The scarf that trails behind him |
+| `src/main.rs` | Opens a see-through layer over the desktop and keeps time |
+| `src/world.rs` | The boxes, and every way to get from one to another |
+| `src/mind.rs` | His feelings, his destination and his questionable plans |
+| `src/run.rs` | His body, doing its best to carry out those plans |
+| `src/pose.rs` | Where his knees go |
+| `src/scarf.rs` | The scarf. It gets its own file. It earned it |
 | `src/draw.rs` | Paints everything |
 
 Start with `src/main.rs`, then read `src/mind.rs`.
 
-## Next
+## Coming up
 
-- Climbing, a grappling hook and swinging
-- Standing on the edges of real windows
-- Appearing when the computer is idle, and vanishing when someone returns
-- Windows support
+- Real windows to climb on
+- A grappling hook, because of course
+- Things to collect, and things to fight
+- Appearing when you leave your desk, and acting innocent when you return
 
-If Run ever looks at the real screen, it will only be to find edges to stand on.
-What is on your screen must never be saved or sent anywhere.
+*The desktop in the GIF is made up. Run's moves are not.*

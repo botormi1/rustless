@@ -4,8 +4,9 @@
 //! up. Angles are in radians: 0.0 hangs straight down (arms) or stands straight up
 //! (body), and positive leans or reaches forwards.
 
-use crate::mind::Gesture;
+use crate::mind::{Gesture, Onto};
 use crate::run::{Action, Run};
+use crate::world::{HAND_HEIGHT, WALL_GAP};
 use eframe::egui::{Pos2, Vec2, pos2, vec2};
 use std::f32::consts::{PI, TAU};
 
@@ -14,6 +15,8 @@ const HALF_LEG: f32 = 15.0;
 const HALF_ARM: f32 = 10.5;
 /// Rolls and flips turn around this height.
 const MIDDLE: f32 = 18.0;
+/// How far he climbs with one reach of each hand.
+pub const CLIMB_STRIDE: f32 = 32.0;
 
 #[derive(Clone, Copy, Default)]
 pub struct Arm {
@@ -56,8 +59,21 @@ impl Pose {
         let mut pose = match run.action {
             Action::Stand { .. } => standing(),
             Action::Move { .. } => striding(run.stride, run.velocity.x.abs()),
+            Action::WindUp { .. } if run.on_wall => ready_to_leave(time, run),
             Action::WindUp { seconds, .. } => winding_up(time / seconds),
-            Action::Fly { flip, seconds, .. } => flying(run.velocity.y, time / seconds, flip),
+            Action::Fly { leap, seconds } => match leap.onto {
+                Onto::Wall(_) => reaching(time / seconds),
+                Onto::Box(_) => flying(run.velocity.y, time / seconds, leap.flip),
+            },
+            Action::Climb { .. } => climbing(run.stride, run.wall_below),
+            Action::PullUp { from, seconds, .. } => {
+                // The edge he holds on to, seen from where his feet are now.
+                let edge = vec2(
+                    (from.x - run.position.x) * run.facing + WALL_GAP,
+                    run.position.y - from.y + HAND_HEIGHT,
+                );
+                pulling_up(time / seconds, edge)
+            }
             Action::Land { depth, seconds } => landing(depth, time / seconds),
             Action::Roll { seconds } => rolling(time / seconds),
             Action::Act(gesture, seconds) => acting(gesture, time, seconds),
@@ -286,6 +302,103 @@ fn flying(fall_speed: f32, progress: f32, flip: bool) -> Pose {
     pose
 }
 
+/// Flying towards a wall with both hands out to grab it.
+fn reaching(progress: f32) -> Pose {
+    let stretched = Pose {
+        hip: vec2(-3.0, 28.0),
+        lean: 0.15,
+        nod: -0.3,
+        look: 1.0,
+        near_foot: vec2(5.0, 9.0),
+        far_foot: vec2(-9.0, 0.0),
+        near_arm: Arm {
+            shoulder: 2.2,
+            elbow: 0.3,
+        },
+        far_arm: Arm {
+            shoulder: 2.6,
+            elbow: 0.2,
+        },
+        ..Pose::default()
+    };
+    Pose::between(winding_up(1.0), stretched, smooth(progress * 2.5))
+}
+
+/// Hand over hand up a wall. Each hand and foot holds still on the wall while his
+/// body rises past it, and then reaches up for the next hold.
+fn climbing(stride: f32, wall_below: f32) -> Pose {
+    const HOLDING: f32 = 0.6;
+    let limb = |phase: f32, highest: f32| {
+        let phase = phase.rem_euclid(1.0);
+        let lowest = highest - HOLDING * CLIMB_STRIDE;
+        if phase < HOLDING {
+            vec2(WALL_GAP - 2.0, mix(highest, lowest, phase / HOLDING))
+        } else {
+            let reach = (phase - HOLDING) / (1.0 - HOLDING);
+            let off_the_wall = 4.0 * (PI * reach).sin();
+            vec2(
+                WALL_GAP - 2.0 - off_the_wall,
+                mix(lowest, highest, smooth(reach)),
+            )
+        }
+    };
+
+    let sway = (stride * TAU).sin();
+    let hip = vec2(-3.0, 24.0);
+    let lean = 0.1 + 0.05 * sway;
+    // Where the wall has ended, his legs dangle and swing instead.
+    let has_foothold = smooth((wall_below + 14.0) / 16.0);
+    let foot =
+        |phase: f32, dangling: Vec2| dangling + (limb(phase, 13.0) - dangling) * has_foothold;
+
+    Pose {
+        hip,
+        lean,
+        nod: -0.35,
+        look: 1.0,
+        near_foot: foot(stride + 0.5, vec2(-1.0 + 5.0 * sway, -3.0)),
+        far_foot: foot(stride, vec2(-3.0 - 4.0 * sway, -2.0)),
+        near_arm: arm_to(hip, lean, limb(stride, 58.0)),
+        far_arm: arm_to(hip, lean, limb(stride + 0.5, 58.0)),
+        ..Pose::default()
+    }
+}
+
+/// Still on the wall, he looks over his shoulder and gathers himself to leap.
+fn ready_to_leave(time: f32, run: &Run) -> Pose {
+    let hold = climbing(run.stride, run.wall_below);
+    let gathered = Pose {
+        hip: vec2(-6.0, 18.0),
+        look: -1.0,
+        nod: -0.1,
+        ..hold
+    };
+    Pose::between(hold, gathered, smooth(time / 0.25))
+}
+
+/// Hands on the edge, heave, one foot up, and stand.
+fn pulling_up(progress: f32, edge: Vec2) -> Pose {
+    let heave = smooth(progress / 0.5);
+    let hip = vec2(-3.0, 24.0) + vec2(1.0, -5.0) * heave;
+    let lean = 0.1 + 0.6 * heave;
+
+    let first_step = smooth((progress - 0.25) / 0.3);
+    let on_top = edge + vec2(7.0, 0.0);
+    let on_wall = vec2(WALL_GAP - 2.0, 3.0);
+    let hanging = Pose {
+        hip,
+        lean,
+        nod: -0.3 * (1.0 - heave),
+        look: 1.0,
+        near_foot: on_wall + (on_top - on_wall) * first_step,
+        far_foot: vec2(edge.x - 3.0, -4.0),
+        near_arm: arm_to(hip, lean, edge + vec2(3.0, 0.0)),
+        far_arm: arm_to(hip, lean, edge + vec2(1.0, 0.0)),
+        ..Pose::default()
+    };
+    Pose::between(hanging, standing(), smooth((progress - 0.6) / 0.4))
+}
+
 /// Curled up into a ball: chin down, knees to his chest.
 fn tucked() -> Pose {
     Pose {
@@ -415,6 +528,26 @@ fn acting(gesture: Gesture, time: f32, seconds: f32) -> Pose {
             };
             Pose::between(stand, impatient, presence)
         }
+        Gesture::Cheer => {
+            let bounce = (time * 11.0).sin().max(0.0) * 7.0;
+            let wave = 0.3 * (time * 11.0).sin();
+            let happy = Pose {
+                hip: stand.hip + vec2(0.0, bounce),
+                nod: -0.25,
+                near_foot: stand.near_foot + vec2(0.0, bounce),
+                far_foot: stand.far_foot + vec2(0.0, bounce),
+                near_arm: Arm {
+                    shoulder: 2.5 + wave,
+                    elbow: 0.3,
+                },
+                far_arm: Arm {
+                    shoulder: 3.5 - wave,
+                    elbow: -0.3,
+                },
+                ..stand
+            };
+            Pose::between(stand, happy, presence)
+        }
         Gesture::CatchBreath => {
             let bent = Pose {
                 hip: vec2(-6.0, 25.5),
@@ -493,6 +626,19 @@ fn acting(gesture: Gesture, time: f32, seconds: f32) -> Pose {
     }
 }
 
+/// The arm angles that put his hand on a point. If it is too far away, the arm
+/// points straight at it.
+fn arm_to(hip: Vec2, lean: f32, hand: Vec2) -> Arm {
+    let shoulder = hip + upwards(lean) * TORSO;
+    let arm = hand - shoulder;
+    let direction = arm.x.atan2(-arm.y);
+    let bend = (arm.length() / (2.0 * HALF_ARM)).min(1.0).acos();
+    Arm {
+        shoulder: direction - bend,
+        elbow: 2.0 * bend,
+    }
+}
+
 /// Finds the knee between a hip and a foot. If the foot is too far away, the leg
 /// is stretched straight and the foot comes along.
 fn bend_leg(hip: Vec2, foot: Vec2) -> (Vec2, Vec2) {
@@ -524,7 +670,7 @@ fn mix(from: f32, to: f32, amount: f32) -> f32 {
 }
 
 /// Goes from 0.0 to 1.0 with a gentle start and end.
-fn smooth(x: f32) -> f32 {
+pub fn smooth(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
 }

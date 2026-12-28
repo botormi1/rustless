@@ -1,9 +1,11 @@
-//! Run's mind: how he feels, and what he decides to do about it.
+//! Run's mind: how he feels, where he is going, and what he does along the way.
 //!
 //! The mind never moves the body. It only writes a short plan, a list of steps,
 //! and the body in `run.rs` carries it out.
 
-use crate::world::{World, random_between};
+use crate::world::{Link, Way, World, random_between};
+use eframe::egui::{Pos2, pos2};
+use std::collections::VecDeque;
 
 const WALK: f32 = 65.0;
 const JOG: f32 = 170.0;
@@ -18,13 +20,30 @@ pub enum Step {
     },
     /// Turn towards the right (1.0) or the left (-1.0).
     Face(f32),
-    Jump {
-        to: usize,
-        land_x: f32,
-        flip: bool,
+    Jump(Leap),
+    /// Climb the wall he is holding on to, up to this height.
+    ClimbTo(f32),
+    /// Get from hanging on the edge to standing on top of this box.
+    PullUp {
+        onto: usize,
     },
     Roll,
     Act(Gesture, f32),
+}
+
+#[derive(Clone, Copy)]
+pub struct Leap {
+    pub land: Pos2,
+    pub onto: Onto,
+    pub flip: bool,
+}
+
+/// What a leap ends on.
+#[derive(Clone, Copy)]
+pub enum Onto {
+    Box(usize),
+    /// A wall to hold on to, to his right (1.0) or his left (-1.0).
+    Wall(f32),
 }
 
 /// Things Run does in one place. In a plan, each comes with its length in seconds.
@@ -34,6 +53,7 @@ pub enum Gesture {
     PeekDown,
     Stretch,
     TapFoot,
+    Cheer,
     CatchBreath,
     Sit,
     SitOnEdge,
@@ -49,53 +69,55 @@ impl Gesture {
     }
 }
 
-/// The kinds of things he may feel like doing.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Wish {
-    Explore,
-    Dash,
-    ShowOff,
-    Wonder,
-    Fidget,
-    Rest,
+/// The place he is trying to reach.
+#[derive(Clone, Copy)]
+pub struct Destination {
+    pub on_box: usize,
+    pub place: Pos2,
 }
 
-/// Every feeling goes from 0.0 (none) to 1.0 (very strong).
 pub struct Mind {
+    // Every feeling goes from 0.0 (none) to 1.0 (very strong).
     pub energy: f32,
     pub restlessness: f32,
-    pub curiosity: f32,
     /// Rises quickly with effort and fades in seconds. It drives his breathing.
     pub breathless: f32,
-    pub last_wish: Wish,
+
+    pub destination: Destination,
+    /// The links he still has to take to get there.
+    route: VecDeque<Link>,
     clock: f32,
-    /// When he last stood on each platform.
+    /// When he last stood on each box.
     last_visit: Vec<f32>,
 }
 
 impl Mind {
-    pub fn new(world: &World) -> Self {
-        Self {
+    pub fn new(world: &World, here: usize, position: Pos2) -> Self {
+        let mut mind = Self {
             energy: 0.9,
             restlessness: 0.6,
-            curiosity: 0.6,
             breathless: 0.0,
-            last_wish: Wish::Wonder,
+            destination: Destination {
+                on_box: here,
+                place: position,
+            },
+            route: VecDeque::new(),
             clock: 0.0,
-            last_visit: vec![-60.0; world.platforms.len()],
-        }
+            last_visit: vec![-60.0; world.boxes.len()],
+        };
+        mind.choose_destination(world, here);
+        mind
     }
 
     /// Feelings drift all the time. `effort` is 0.0 when still and 1.0 in a sprint.
     pub fn feel(&mut self, dt: f32, effort: f32, resting: bool) {
         self.clock += dt;
-        let recovery = if resting { 0.045 } else { 0.004 };
+        let recovery = if resting { 0.055 } else { 0.004 };
         let drift = |value: f32, per_second: f32| (value + per_second * dt).clamp(0.0, 1.0);
 
-        self.energy = drift(self.energy, recovery - 0.05 * effort);
-        self.curiosity = drift(self.curiosity, 0.03);
-        self.restlessness = drift(self.restlessness, 0.045 - 0.2 * effort);
-        self.breathless = drift(self.breathless, 0.22 * effort - 0.07);
+        self.energy = drift(self.energy, recovery - 0.03 * effort);
+        self.restlessness = drift(self.restlessness, 0.03 - 0.12 * effort);
+        self.breathless = drift(self.breathless, 0.18 * effort - 0.07);
     }
 
     pub fn spend(&mut self, energy: f32) {
@@ -103,173 +125,167 @@ impl Mind {
         self.breathless = (self.breathless + energy * 3.0).min(1.0);
     }
 
-    pub fn arrived_at(&mut self, platform: usize) {
-        let away_for = self.clock - self.last_visit[platform];
-        // A place he hasn't seen for a while is more satisfying.
-        self.curiosity = (self.curiosity - away_for / 120.0).max(0.0);
-        self.last_visit[platform] = self.clock;
+    pub fn arrived_at(&mut self, on_box: usize) {
+        self.last_visit[on_box] = self.clock;
     }
 
     /// Called whenever the plan runs out. Returns the next plan.
-    pub fn decide(&mut self, world: &World, here: usize, x: f32) -> Vec<Step> {
-        let wish = self.strongest_wish();
-        self.last_wish = wish;
-        self.last_visit[here] = self.clock;
-        match wish {
-            Wish::Explore => self.explore(world, here),
-            Wish::Dash => self.dash(world, here, x),
-            Wish::ShowOff => self.show_off(here, x),
-            Wish::Wonder => self.wonder(world, here),
-            Wish::Fidget => self.fidget(),
-            Wish::Rest => self.rest(world, here),
+    pub fn decide(&mut self, world: &World, here: usize, position: Pos2) -> Vec<Step> {
+        let goal = self.destination;
+        if here == goal.on_box && (goal.place.x - position.x).abs() < 8.0 {
+            self.choose_destination(world, here);
+            return self.celebrate();
         }
+        // The more tired he is, the harder it gets to ignore.
+        let tiredness_he_ignores = random_between(0.55, 0.85);
+        if 1.0 - self.energy > tiredness_he_ignores {
+            return self.rest(world, here, position);
+        }
+        self.travel(world, here, position)
     }
 
-    /// Scores every wish from his feelings, adds some whim, and takes the highest.
-    fn strongest_wish(&self) -> Wish {
-        let tired = 1.0 - self.energy;
-        let wishes = [
-            (
-                Wish::Explore,
-                self.energy * (0.5 + self.curiosity + 0.5 * self.restlessness),
-            ),
-            (Wish::Dash, self.energy * (0.3 + self.restlessness)),
-            (
-                Wish::ShowOff,
-                self.energy * self.energy * (0.3 + self.restlessness),
-            ),
-            (Wish::Wonder, 0.35 + 0.4 * self.curiosity),
-            (Wish::Fidget, 0.45),
-            (Wish::Rest, 2.4 * tired * tired),
-        ];
-
-        let mut best = (Wish::Wonder, 0.0);
-        for (wish, strength) in wishes {
-            // Having just done something makes it less tempting.
-            let novelty = if wish == self.last_wish { 0.35 } else { 1.0 };
-            let score = strength * novelty * random_between(0.5, 1.5);
-            if score > best.1 {
-                best = (wish, score);
-            }
-        }
-        best.0
-    }
-
-    /// Go somewhere he hasn't been for a while.
-    fn explore(&self, world: &World, here: usize) -> Vec<Step> {
-        let mut goal = here;
+    /// Picks a place he hasn't been to for a while, and works out how to get there.
+    fn choose_destination(&mut self, world: &World, here: usize) {
         let mut best = 0.0;
-        for platform in 0..world.platforms.len() {
-            let away_for = self.clock - self.last_visit[platform];
+        for on_box in 0..world.boxes.len() {
+            let away_for = self.clock - self.last_visit[on_box];
             let appeal = away_for * random_between(0.3, 1.0);
-            if platform != here && appeal > best {
-                best = appeal;
-                goal = platform;
+            if on_box == here || appeal <= best {
+                continue;
             }
-        }
-
-        let mut plan = vec![];
-        for hop in world.route(here, goal).unwrap_or_default() {
-            plan.push(Step::MoveTo {
-                x: hop.from_x,
-                speed: self.pace(),
-            });
-            // Now and then he hesitates at the edge before he dares.
-            if fastrand::f32() < 0.2 {
-                plan.push(Step::Act(Gesture::PeekDown, random_between(0.5, 1.3)));
-            }
-            let flip = self.energy > 0.55 && fastrand::f32() < 0.18;
-            plan.push(Step::Jump {
-                to: hop.to,
-                land_x: hop.land_x,
-                flip,
-            });
-        }
-        plan
-    }
-
-    /// Run for the joy of it, sometimes there and back.
-    fn dash(&self, world: &World, here: usize, x: f32) -> Vec<Step> {
-        let platform = &world.platforms[here];
-        let middle = (platform.left + platform.right) / 2.0;
-        let mut go_right = x < middle;
-        let mut plan = vec![];
-        for _ in 0..fastrand::usize(1..=3) {
-            let reach = random_between(0.2, 0.48) * platform.width();
-            let target = if go_right {
-                middle + reach
-            } else {
-                middle - reach
-            };
-            plan.push(Step::MoveTo {
-                x: target,
-                speed: self.pace().max(JOG),
-            });
-            if fastrand::f32() < 0.3 {
-                plan.push(Step::Roll);
-            }
-            go_right = !go_right;
-        }
-        plan
-    }
-
-    fn show_off(&self, here: usize, x: f32) -> Vec<Step> {
-        match fastrand::u32(0..3) {
-            0 => vec![Step::Roll],
-            1 => vec![Step::Jump {
-                to: here,
-                land_x: x,
-                flip: true,
-            }],
-            // A few little hops, never quite the same number.
-            _ => vec![
-                Step::Jump {
-                    to: here,
-                    land_x: x,
-                    flip: false
+            if let Some(route) = world.route(here, on_box) {
+                let area = world.boxes[on_box];
+                let x = random_between(area.left() + 25.0, area.right() - 25.0);
+                self.destination = Destination {
+                    on_box,
+                    place: pos2(x, area.top()),
                 };
-                fastrand::usize(1..=3)
-            ],
+                self.route = route.into();
+                best = appeal;
+            }
         }
     }
 
-    fn wonder(&self, world: &World, here: usize) -> Vec<Step> {
-        if fastrand::bool() {
-            return vec![Step::Act(Gesture::LookAround, random_between(1.2, 3.5))];
+    /// The next stretch of the journey, with some fun along the way.
+    fn travel(&mut self, world: &World, here: usize, position: Pos2) -> Vec<Step> {
+        let mut plan = vec![];
+        let mut on_box = here;
+        let mut x = position.x;
+        // One speed for the whole stretch, so that he moves with purpose.
+        let speed = self.pace();
+
+        if fastrand::f32() < 0.35 * self.restlessness + 0.1 {
+            plan.extend(self.moment_of_fun(on_box, position));
         }
-        let (x, direction) = random_edge(world, here);
-        vec![
-            Step::MoveTo {
-                x,
-                speed: random_between(0.8, 1.6) * WALK,
-            },
-            Step::Face(direction),
-            Step::Act(Gesture::PeekDown, random_between(1.0, 2.8)),
-        ]
+        for _ in 0..fastrand::usize(2..=4) {
+            let Some(link) = self.route.pop_front() else {
+                // The last stretch: he is on the right box already.
+                self.go_along(&mut plan, x, self.destination.place.x, speed);
+                break;
+            };
+            self.go_along(&mut plan, x, link.from_x, speed);
+            self.take_link(&mut plan, link, world.boxes[on_box].top());
+            on_box = link.to;
+            x = arrival_x(link);
+        }
+        plan
     }
 
-    fn fidget(&self) -> Vec<Step> {
-        let gesture = if self.restlessness > 0.6 {
-            Gesture::TapFoot
-        } else {
-            Gesture::Stretch
+    /// Runs along a box. On a long stretch he may throw in a roll.
+    fn go_along(&self, plan: &mut Vec<Step>, from: f32, to: f32, speed: f32) {
+        let feels_like_rolling = fastrand::f32() < 0.4 * self.energy;
+        if (to - from).abs() > 260.0 && feels_like_rolling {
+            let middle = from + (to - from) * random_between(0.3, 0.5);
+            plan.push(Step::MoveTo { x: middle, speed });
+            plan.push(Step::Roll);
+        }
+        plan.push(Step::MoveTo { x: to, speed });
+    }
+
+    fn take_link(&self, plan: &mut Vec<Step>, link: Link, start_y: f32) {
+        let onto = Onto::Box(link.to);
+        match link.way {
+            Way::Jump { land } => {
+                // Before a long drop he may stop and look first.
+                if land.y - start_y > 180.0 && fastrand::f32() < 0.4 {
+                    plan.push(Step::Act(Gesture::PeekDown, random_between(0.6, 1.4)));
+                }
+                let flip = self.energy > 0.5 && fastrand::f32() < 0.2;
+                plan.push(Step::Jump(Leap { land, onto, flip }));
+            }
+            Way::ClimbBox { grab, top, facing } => {
+                plan.push(Step::Jump(Leap {
+                    land: grab,
+                    onto: Onto::Wall(facing),
+                    flip: false,
+                }));
+                plan.push(Step::ClimbTo(top.y));
+                plan.push(Step::PullUp { onto: link.to });
+            }
+            Way::ClimbScreen {
+                grab,
+                leave,
+                land,
+                facing,
+            } => {
+                plan.push(Step::Jump(Leap {
+                    land: grab,
+                    onto: Onto::Wall(facing),
+                    flip: false,
+                }));
+                plan.push(Step::ClimbTo(leave.y));
+                plan.push(Step::Jump(Leap {
+                    land,
+                    onto,
+                    flip: false,
+                }));
+            }
+        }
+    }
+
+    fn moment_of_fun(&self, here: usize, position: Pos2) -> Vec<Step> {
+        let hop = |flip| {
+            Step::Jump(Leap {
+                land: position,
+                onto: Onto::Box(here),
+                flip,
+            })
         };
-        vec![Step::Act(gesture, random_between(1.2, 2.4))]
+        match fastrand::u32(0..6) {
+            0 if self.energy > 0.5 => vec![hop(true)],
+            1 if self.energy > 0.4 => vec![hop(false); fastrand::usize(1..=3)],
+            2 => vec![Step::Act(Gesture::TapFoot, random_between(1.0, 2.0))],
+            3 => vec![Step::Act(Gesture::Stretch, random_between(1.4, 2.2))],
+            _ => vec![Step::Act(Gesture::LookAround, random_between(1.0, 2.6))],
+        }
     }
 
-    fn rest(&self, world: &World, here: usize) -> Vec<Step> {
+    /// He made it! Sometimes that calls for a dance, sometimes only for a look around.
+    fn celebrate(&self) -> Vec<Step> {
+        let cheer = Step::Act(Gesture::Cheer, random_between(0.9, 1.9));
+        let look = Step::Act(Gesture::LookAround, random_between(0.8, 2.2));
+        match fastrand::u32(0..4) {
+            0 => vec![cheer, look],
+            1 => vec![look],
+            _ => vec![cheer],
+        }
+    }
+
+    fn rest(&self, world: &World, here: usize, position: Pos2) -> Vec<Step> {
         let mut plan = vec![];
         if self.breathless > 0.4 {
             plan.push(Step::Act(Gesture::CatchBreath, random_between(2.0, 4.0)));
         }
-        let long = random_between(8.0, 16.0);
-        if self.energy < 0.35 && fastrand::bool() {
+        let long = random_between(7.0, 13.0);
+        if self.energy < 0.3 && fastrand::bool() {
             plan.push(Step::Act(Gesture::Sit, random_between(2.0, 4.0)));
-            plan.push(Step::Act(Gesture::Nap, long * 1.3));
+            plan.push(Step::Act(Gesture::Nap, long * 1.2));
             plan.push(Step::Act(Gesture::Stretch, 2.2));
         } else if here != 0 && fastrand::f32() < 0.6 {
-            // Sit with his legs over the side. The floor (platform 0) has no side.
-            let (x, direction) = random_edge(world, here);
+            // Sit with his legs over the nearest side. The floor (box 0) has none.
+            let area = world.boxes[here];
+            let direction = (position.x - area.center().x).signum();
+            let x = area.center().x + direction * (area.width() / 2.0 - 3.0);
             plan.push(Step::MoveTo { x, speed: WALK });
             plan.push(Step::Face(direction));
             plan.push(Step::Act(Gesture::SitOnEdge, long));
@@ -281,23 +297,21 @@ impl Mind {
 
     /// Fresh legs sprint, tired legs walk.
     fn pace(&self) -> f32 {
-        let keen = self.energy * random_between(0.5, 1.3);
-        if keen > 0.6 {
-            SPRINT * random_between(0.85, 1.05)
-        } else if keen > 0.2 {
-            JOG * random_between(0.8, 1.2)
+        let keen = self.energy + random_between(-0.12, 0.12);
+        if keen > 0.55 {
+            SPRINT * random_between(0.85, 1.0)
+        } else if keen > 0.25 {
+            JOG * random_between(0.85, 1.15)
         } else {
-            WALK * random_between(0.9, 1.2)
+            WALK * random_between(0.95, 1.2)
         }
     }
 }
 
-/// Picks one end of a platform, and the direction that faces outwards there.
-fn random_edge(world: &World, here: usize) -> (f32, f32) {
-    let platform = &world.platforms[here];
-    if fastrand::bool() {
-        (platform.right - 3.0, 1.0)
-    } else {
-        (platform.left + 3.0, -1.0)
+/// Where he stands after taking a link, before any roll.
+fn arrival_x(link: Link) -> f32 {
+    match link.way {
+        Way::Jump { land } | Way::ClimbScreen { land, .. } => land.x,
+        Way::ClimbBox { top, .. } => top.x,
     }
 }

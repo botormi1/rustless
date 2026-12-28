@@ -1,9 +1,9 @@
 //! Run himself: his body, and how it carries out the plans his mind makes.
 
-use crate::mind::{Gesture, Mind, Step};
-use crate::pose::{Pose, Skeleton};
+use crate::mind::{Gesture, Leap, Mind, Onto, Step};
+use crate::pose::{CLIMB_STRIDE, Pose, Skeleton, smooth as ease, stride_length};
 use crate::scarf::Scarf;
-use crate::world::{GRAVITY, World, launch, random_between};
+use crate::world::{GRAVITY, HAND_HEIGHT, WALL_GAP, World, launch, random_between};
 use eframe::egui::{Pos2, Vec2, pos2, vec2};
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
@@ -11,6 +11,7 @@ use std::f32::consts::TAU;
 const ACCELERATION: f32 = 750.0;
 const BRAKING: f32 = 950.0;
 const ROLL_DISTANCE: f32 = 92.0;
+const CLIMB_SPEED: f32 = 95.0;
 
 /// What his body is doing right now.
 #[derive(Clone, Copy)]
@@ -23,14 +24,21 @@ pub enum Action {
         speed: f32,
     },
     WindUp {
-        to: usize,
-        land_x: f32,
-        flip: bool,
+        leap: Leap,
         seconds: f32,
     },
     Fly {
-        to: usize,
-        flip: bool,
+        leap: Leap,
+        seconds: f32,
+    },
+    /// Climbs until his feet are at this height.
+    Climb {
+        to_y: f32,
+    },
+    /// `from` is where he hung when he started to pull himself up.
+    PullUp {
+        onto: usize,
+        from: Pos2,
         seconds: f32,
     },
     Land {
@@ -51,7 +59,12 @@ pub struct Run {
     pub facing: f32,
     /// Follows `facing` smoothly, so that he visibly turns around.
     pub turn: f32,
-    pub platform: usize,
+    /// The box he stands on, or stood on last.
+    pub on_box: usize,
+    /// True while he hangs on a wall instead of standing.
+    pub on_wall: bool,
+    /// How far below his feet the wall ends. Negative when his feet dangle.
+    pub wall_below: f32,
     pub action: Action,
     pub action_time: f32,
     /// How far through a pair of steps his legs are, from 0.0 to 1.0.
@@ -71,20 +84,22 @@ pub struct Run {
 
 impl Run {
     pub fn new(world: &World) -> Self {
-        let position = pos2(200.0, world.platforms[0].y);
+        let position = pos2(200.0, world.boxes[0].top());
         Self {
             position,
             velocity: Vec2::ZERO,
             facing: 1.0,
             turn: 1.0,
-            platform: 0,
+            on_box: 0,
+            on_wall: false,
+            wall_below: 0.0,
             action: Action::Stand { seconds: 1.0 },
             action_time: 0.0,
             stride: 0.0,
             sway: 0.0,
             breath: 0.0,
             eyes_closed: false,
-            mind: Mind::new(world),
+            mind: Mind::new(world, 0, position),
             scarf: Scarf::new(position - vec2(0.0, 50.0)),
             plan: VecDeque::new(),
             next_blink: 2.0,
@@ -101,17 +116,21 @@ impl Run {
         if self.carry_on(dt, world) {
             self.start_next_step(world);
         }
-        if !matches!(self.action, Action::Fly { .. }) {
-            self.stay_on_platform(world);
+        let in_the_air = matches!(self.action, Action::Fly { .. });
+        if self.on_wall {
+            self.wall_below = self.wall_bottom(world) - self.position.y;
+        } else if !in_the_air {
+            self.stay_on_box(world);
         }
 
         self.update_feelings(dt);
         self.update_details(dt, speed_before);
         self.update_pose(dt);
-        // In the air there is no floor for the scarf to rest on.
-        let floor = match self.action {
-            Action::Fly { .. } => f32::INFINITY,
-            _ => world.platforms[self.platform].y,
+        // In the air or on a wall there is no floor for the scarf to rest on.
+        let floor = if in_the_air || self.on_wall {
+            f32::INFINITY
+        } else {
+            world.boxes[self.on_box].top()
         };
         self.scarf.update(dt, self.skeleton().neck, floor);
     }
@@ -124,27 +143,33 @@ impl Run {
     fn carry_on(&mut self, dt: f32, world: &World) -> bool {
         match self.action {
             Action::Move { x, speed } => self.move_towards(x, speed, dt),
-            Action::WindUp {
-                to,
-                land_x,
-                flip,
-                seconds,
-            } => {
+            Action::WindUp { leap, seconds } => {
                 self.position.x += self.velocity.x * dt;
                 if self.action_time >= seconds {
-                    self.take_off(world, to, land_x, flip);
+                    self.take_off(world, leap);
                 }
                 false
             }
-            Action::Fly { to, .. } => {
+            Action::Fly { leap, .. } => {
                 self.velocity.y += GRAVITY * dt;
                 self.position += self.velocity * dt;
-                let floor = world.platforms[to].y;
-                if self.velocity.y > 0.0 && self.position.y >= floor {
-                    self.touch_down(world, to);
+                if self.velocity.y > 0.0 && self.position.y >= leap.land.y {
+                    self.touch_down(world, leap);
                 }
                 false
             }
+            Action::Climb { to_y } => {
+                // Every pull is a surge, and between pulls he slows down.
+                let surge = 1.0 + 0.6 * (self.stride * 2.0 * TAU).sin();
+                self.velocity.y = -CLIMB_SPEED * surge * (0.6 + 0.5 * self.mind.energy);
+                self.position.y = (self.position.y + self.velocity.y * dt).max(to_y);
+                self.position.y <= to_y
+            }
+            Action::PullUp {
+                onto,
+                from,
+                seconds,
+            } => self.pull_up(world, onto, from, self.action_time / seconds),
             Action::Roll { seconds } => {
                 self.position.x += self.velocity.x * dt;
                 self.action_time >= seconds
@@ -161,11 +186,8 @@ impl Run {
     fn start_next_step(&mut self, world: &World) {
         let Some(step) = self.plan.pop_front() else {
             // Nothing left to do: make a new plan, after a moment's thought.
-            self.plan = self
-                .mind
-                .decide(world, self.platform, self.position.x)
-                .into();
-            let thinking = random_between(0.0, 0.7) * random_between(0.2, 1.0);
+            self.plan = self.mind.decide(world, self.on_box, self.position).into();
+            let thinking = random_between(0.0, 0.25);
             self.start(Action::Stand { seconds: thinking });
             return;
         };
@@ -178,16 +200,20 @@ impl Run {
                 }
             }
             Step::Face(direction) => self.facing = direction,
-            Step::Jump { to, land_x, flip } => {
-                let distance = land_x - self.position.x;
-                if distance.abs() > 3.0 {
-                    self.facing = distance.signum();
+            Step::Jump(leap) => {
+                // On a wall he only turns around when he lets go.
+                if !self.on_wall {
+                    self.face_landing(leap);
                 }
                 let seconds = self.wind_up_time();
-                self.start(Action::WindUp {
-                    to,
-                    land_x,
-                    flip,
+                self.start(Action::WindUp { leap, seconds });
+            }
+            Step::ClimbTo(to_y) => self.start(Action::Climb { to_y }),
+            Step::PullUp { onto } => {
+                let seconds = 0.75 - 0.2 * self.mind.energy;
+                self.start(Action::PullUp {
+                    onto,
+                    from: self.position,
                     seconds,
                 });
             }
@@ -236,7 +262,7 @@ impl Run {
     /// He only brakes when the next step isn't a jump or a roll in the same direction.
     fn keeps_speed_at(&self, x: f32) -> bool {
         match self.plan.front() {
-            Some(Step::Jump { land_x, .. }) => (land_x - x) * self.facing > 0.0,
+            Some(Step::Jump(leap)) => (leap.land.x - x) * self.facing > 0.0,
             Some(Step::Roll) => true,
             _ => false,
         }
@@ -251,33 +277,95 @@ impl Run {
         }
     }
 
-    fn take_off(&mut self, world: &World, to: usize, land_x: f32, flip: bool) {
-        let landing = pos2(land_x, world.platforms[to].y);
-        let (velocity, mut seconds) = launch(self.position, landing);
+    fn face_landing(&mut self, leap: Leap) {
+        let distance = leap.land.x - self.position.x;
+        if let Onto::Wall(side) = leap.onto {
+            self.facing = side;
+        } else if distance.abs() > 3.0 {
+            self.facing = distance.signum();
+        }
+    }
+
+    fn take_off(&mut self, world: &World, leap: Leap) {
+        self.face_landing(leap);
+        self.on_wall = false;
+        let (velocity, mut seconds) = launch(self.position, leap.land);
         self.velocity = velocity;
-        if to == self.platform {
-            // A hop on the spot: vary the height, and go higher for a flip.
-            let height = if flip {
+        let on_the_spot = matches!(leap.onto, Onto::Box(number) if number == self.on_box);
+        if on_the_spot {
+            // Vary the height, go higher for a flip, but don't hit a ceiling.
+            let wanted = if leap.flip {
                 62.0
             } else {
                 random_between(10.0, 40.0)
             };
-            self.velocity.y = -(2.0 * GRAVITY * height).sqrt();
+            let room = world.space_above(self.position) - 72.0;
+            let height = room.clamp(3.0, wanted);
+            self.velocity = vec2(0.0, -(2.0 * GRAVITY * height).sqrt());
             seconds = -2.0 * self.velocity.y / GRAVITY;
+            if height < 45.0 {
+                return self.start(Action::Fly {
+                    leap: Leap {
+                        flip: false,
+                        ..leap
+                    },
+                    seconds,
+                });
+            }
         }
-        self.mind.spend(0.025);
-        self.start(Action::Fly { to, flip, seconds });
+        self.mind.spend(0.02);
+        self.start(Action::Fly { leap, seconds });
     }
 
-    fn touch_down(&mut self, world: &World, to: usize) {
+    fn touch_down(&mut self, world: &World, leap: Leap) {
         let impact = self.velocity.y;
-        self.position.y = world.platforms[to].y;
+        self.position.y = leap.land.y;
         self.velocity.y = 0.0;
-        if to != self.platform {
-            self.platform = to;
-            self.mind.arrived_at(to);
+        match leap.onto {
+            Onto::Wall(_) => {
+                self.position.x = leap.land.x;
+                self.velocity.x = 0.0;
+                self.on_wall = true;
+                self.start_next_step(world);
+            }
+            Onto::Box(number) => {
+                self.arrive_on(number);
+                self.land_on_feet(world, impact);
+            }
         }
+    }
 
+    fn arrive_on(&mut self, number: usize) {
+        self.on_box = number;
+        self.mind.arrived_at(number);
+    }
+
+    /// Heaves himself up first, and then forward over the edge. Returns true when
+    /// he stands on top.
+    fn pull_up(&mut self, world: &World, onto: usize, from: Pos2, progress: f32) -> bool {
+        let up = ease(progress / 0.75);
+        let over = ease((progress - 0.35) / 0.65);
+        self.position.y = from.y - up * HAND_HEIGHT;
+        self.position.x = from.x + self.facing * over * (WALL_GAP + 12.0);
+        if progress < 1.0 {
+            return false;
+        }
+        self.on_wall = false;
+        self.velocity = Vec2::ZERO;
+        self.position.y = world.boxes[onto].top();
+        self.arrive_on(onto);
+        self.mind.spend(0.02);
+        true
+    }
+
+    /// Where the wall in front of him ends. The sides of the screen go all the way.
+    fn wall_bottom(&self, world: &World) -> f32 {
+        let hands = self.position + vec2(self.facing * (WALL_GAP + 3.0), 6.0 - HAND_HEIGHT);
+        let wall = world.boxes.iter().find(|b| b.contains(hands));
+        wall.map_or(world.size.y, |b| b.bottom())
+    }
+
+    fn land_on_feet(&mut self, world: &World, impact: f32) {
         // Rolling out of a hard, fast landing is what skilled runners do.
         let rolls_out = impact > 430.0 && self.velocity.x.abs() > 90.0;
         if rolls_out && self.has_room_to_roll(world) {
@@ -292,9 +380,9 @@ impl Run {
     }
 
     fn has_room_to_roll(&self, world: &World) -> bool {
-        let platform = &world.platforms[self.platform];
+        let ground = world.boxes[self.on_box];
         let end = self.position.x + self.facing * (ROLL_DISTANCE + 15.0);
-        end > platform.left && end < platform.right
+        end > ground.left() && end < ground.right()
     }
 
     fn start_roll(&mut self, world: &World) {
@@ -316,17 +404,21 @@ impl Run {
         });
     }
 
-    fn stay_on_platform(&mut self, world: &World) {
-        let platform = &world.platforms[self.platform];
+    fn stay_on_box(&mut self, world: &World) {
+        let ground = world.boxes[self.on_box];
         self.position.x = self
             .position
             .x
-            .clamp(platform.left + 2.0, platform.right - 2.0);
+            .clamp(ground.left() + 2.0, ground.right() - 2.0);
     }
 
     fn update_feelings(&mut self, dt: f32) {
         let resting = matches!(self.action, Action::Act(gesture, _) if gesture.is_restful());
-        let effort = (self.velocity.x.abs() / 290.0).min(1.0);
+        let effort = if self.on_wall {
+            0.6
+        } else {
+            (self.velocity.x.abs() / 290.0).min(1.0)
+        };
         self.mind.feel(dt, effort, resting);
     }
 
@@ -360,7 +452,12 @@ impl Run {
         self.sway += (wanted_sway - self.sway) * fade(10.0, dt);
 
         let speed = self.velocity.x.abs();
-        self.stride = (self.stride + speed * dt / crate::pose::stride_length(speed)) % 1.0;
+        let strides_per_second = if self.on_wall {
+            self.velocity.y.abs() / CLIMB_STRIDE
+        } else {
+            speed / stride_length(speed)
+        };
+        self.stride = (self.stride + strides_per_second * dt) % 1.0;
     }
 
     fn update_pose(&mut self, dt: f32) {
@@ -389,8 +486,8 @@ mod tests {
         fastrand::seed(7);
         let world = World::scattered(vec2(1500.0, 850.0));
         let mut run = Run::new(&world);
-        let mut visited = vec![false; world.platforms.len()];
-        let (mut moving, mut resting, mut frames) = (0, 0, 0);
+        let mut visited = vec![false; world.boxes.len()];
+        let (mut moving, mut climbing, mut resting, mut frames) = (0, 0, 0, 0);
 
         for _ in 0..30 * 60 * 120 {
             run.update(1.0 / 120.0, &world);
@@ -399,10 +496,11 @@ mod tests {
             assert!(run.position.x > 0.0 && run.position.x < world.size.x);
             assert!(run.position.y > 0.0 && run.position.y < world.size.y);
 
-            visited[run.platform] = true;
+            visited[run.on_box] = true;
             frames += 1;
             match run.action {
                 Action::Act(gesture, _) if gesture.is_restful() => resting += 1,
+                Action::Climb { .. } | Action::PullUp { .. } => climbing += 1,
                 Action::Act(..) | Action::Stand { .. } => {}
                 _ => moving += 1,
             }
@@ -410,7 +508,13 @@ mod tests {
 
         assert!(visited.iter().all(|seen| *seen), "he should get everywhere");
         let share = |count: i32| count as f32 / frames as f32;
-        println!("moving {:.2}, resting {:.2}", share(moving), share(resting));
+        println!(
+            "moving {:.2}, climbing {:.2}, resting {:.2}",
+            share(moving),
+            share(climbing),
+            share(resting)
+        );
+        assert!(share(climbing) > 0.02, "he should climb now and then");
         assert!(share(moving) > 0.35, "he is restless");
         assert!(share(resting) > 0.1, "but not tireless");
     }
