@@ -2,7 +2,7 @@
 
 **Your screen was never just a screen. It was always parkour.**
 
-![Run climbing, leaping, swinging and crawling across a made-up screen](media/run.gif)
+![Run running, climbing, leaping and flipping from flag to flag across a made-up screen](media/run.gif)
 
 This is Run. He has a scarf, no job and somewhere to be. Specifically, wherever that
 little flag is. When he reaches it, he sometimes throws himself a tiny party. Then the
@@ -71,6 +71,7 @@ He lives on macOS. A holiday home on Windows is planned.
 | `src/run.rs` | His body, doing its best to carry out those plans |
 | `src/pose.rs` | Where his knees go |
 | `src/scarf.rs` | The scarf. It has its own file. It earned it |
+| `src/touch.rs` | Edges that give under him, and the ink he leaves flying |
 | `src/draw.rs` | Paints everything |
 
 New here? Start with `src/main.rs`, then read `src/mind.rs`.
