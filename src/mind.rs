@@ -66,7 +66,7 @@ pub struct Leap {
 
 impl Leap {
     /// A plain leap. The special ones change something about it.
-    fn plain(to: usize, land: Pos2) -> Self {
+    pub fn plain(to: usize, land: Pos2) -> Self {
         Self {
             to,
             land,
@@ -201,6 +201,18 @@ impl Mind {
         mind.choose_destination(world, here, position);
         mind.flag = mind.destination.place;
         mind
+    }
+
+    /// The world has changed, so his plans and memories of places are worth nothing.
+    pub fn look_again(&mut self, world: &World, here: usize, position: Pos2) {
+        self.last_visit = vec![self.clock - 60.0; world.perches.len()];
+        self.route.clear();
+        self.destination = Destination {
+            perch: here,
+            place: position,
+        };
+        self.choose_destination(world, here, position);
+        self.flag = self.destination.place;
     }
 
     /// Feelings drift all the time. `effort` is 0.0 when still and 1.0 in a sprint.

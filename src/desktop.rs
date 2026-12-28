@@ -10,11 +10,14 @@ use eframe::egui::{Rect, Vec2, pos2, vec2};
 const ROOM: f32 = STANDING_ROOM + 6.0;
 const EDGE_THICKNESS: f32 = 4.0;
 const SHORTEST_LEDGE: f32 = 70.0;
+/// More would only keep the computer busy.
+const MOST_THINGS: usize = 90;
 const SHORTEST_POST: f32 = 130.0;
 
-/// `windows` go from front to back, in Run's own units. The Dock is as high as
+/// `windows` go from front to back, in Run's own units. `things` are the upper edges of
+/// whatever his eyes have found: lines of text, buttons, icons. The Dock is as high as
 /// `dock_height`, or 0.0 when it is hidden or at the side.
-pub fn world_from(windows: &[Rect], dock_height: f32, size: Vec2) -> World {
+pub fn world_from(windows: &[Rect], things: &[Rect], dock_height: f32, size: Vec2) -> World {
     let mut in_order = vec![];
     if dock_height > 0.0 {
         in_order.push(find_dock(dock_height, size));
@@ -23,6 +26,7 @@ pub fn world_from(windows: &[Rect], dock_height: f32, size: Vec2) -> World {
     in_order.extend(windows);
     let (mut boxes, posts) = visible_edges(&in_order, solid, size);
     boxes.splice(0..0, in_order[..solid].iter().copied());
+    add_things(&mut boxes, things, size);
     World::new(size, &boxes, &posts, false)
 }
 
@@ -33,6 +37,27 @@ fn find_dock(height: f32, size: Vec2) -> Rect {
     let width = (6.0 * height).min(size.x * 0.9);
     let corner = pos2((size.x - width) / 2.0, size.y - height);
     Rect::from_min_size(corner, vec2(width, height))
+}
+
+/// Turns things into thin ledges where there is still enough room for them. The lines of
+/// text in between are only wallpaper to him.
+fn add_things(ledges: &mut Vec<Rect>, things: &[Rect], size: Vec2) {
+    let most = ledges.len() + MOST_THINGS;
+    for thing in things {
+        let y = thing.top();
+        if y < STANDING_ROOM || y > size.y - ROOM || ledges.len() >= most {
+            continue;
+        }
+        let too_close = ledges.iter().filter(|l| (l.top() - y).abs() < ROOM);
+        let taken: Vec<_> = too_close
+            .map(|l| (l.left() - 30.0, l.right() + 30.0))
+            .collect();
+        let whole = (thing.left().max(30.0), thing.right().min(size.x - 30.0));
+        for (left, right) in free_parts(whole, &taken, SHORTEST_LEDGE) {
+            let corners = [pos2(left, y), pos2(right, y + EDGE_THICKNESS)];
+            ledges.push(Rect::from_points(&corners));
+        }
+    }
 }
 
 /// The first few areas are `solid` things in front of everything, and not windows.
@@ -121,7 +146,7 @@ mod tests {
         let mut least = 1.0_f32;
         for seed in 0..3 {
             fastrand::seed(seed);
-            let world = world_from(windows, dock, SIZE);
+            let world = world_from(windows, &[], dock, SIZE);
             let mut run = Run::new(&world, 0.5);
             let mut visits = vec![0; world.perches.len()];
             let mut was_on = run.perch;
@@ -168,6 +193,44 @@ mod tests {
             window(116.0, 493.0, 580.0, 385.0),
         ];
         assert_eq!(share_seen("wider gaps", &with_wider_gaps, DOCK), 1.0);
+    }
+
+    /// A page full of text, with paragraphs of different lengths.
+    #[test]
+    fn he_climbs_on_text() {
+        fastrand::seed(4);
+        let line = |i: usize| {
+            let left = 80.0 + (i * 53 % 7) as f32 * 180.0;
+            let place = pos2(left, 90.0 + 24.0 * i as f32);
+            Rect::from_min_size(place, vec2(300.0 + (i * 37 % 11) as f32 * 90.0, 8.0))
+        };
+        let things: Vec<Rect> = (0..75).map(line).collect();
+        let started = std::time::Instant::now();
+        let full = window(0.0, 33.0, 1512.0, 885.0);
+        let world = world_from(&[full], &things, DOCK, SIZE);
+        println!(
+            "text: {} tops, {} usable, {} perches, built in {:?}",
+            world.boxes.len(),
+            world.destinations.len(),
+            world.perches.len(),
+            started.elapsed()
+        );
+        assert!(world.destinations.len() * 10 > world.boxes.len() * 8);
+        let mut run = Run::new(&world, 0.5);
+        for i in 0..20 * 60 * 120 {
+            run.update(1.0 / 120.0, &world);
+            // Every now and then all of the text disappears, and he must cope.
+            if i % 9000 == 8999 {
+                let empty = world_from(&[full], &[], DOCK, SIZE);
+                run.move_to(&empty);
+                for _ in 0..1200 {
+                    run.update(1.0 / 120.0, &empty);
+                    assert!(run.velocity.y < 480.0);
+                }
+                run.move_to(&world);
+            }
+            assert!(Rect::from_min_size(Pos2::ZERO, SIZE).contains(run.position));
+        }
     }
 
     #[test]

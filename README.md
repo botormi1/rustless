@@ -40,11 +40,32 @@ been there.
   plans. How he runs, waves and yawns he learned from recordings of real people. The
   climbing, jumping and flipping he works out on the spot. We don't know what he'll
   do next either.
-- **Snoop.** He never looks at your screen, takes screenshots or goes online. He knows how
-  long ago you last touched the mouse or keyboard, but not what you did with them. He
-  asks where your windows and the Dock are and how big they are, and that's all. What's inside is your
-  business.
+- **Snoop.** What you read or watch is none of his business. See
+  [what he sees](#what-he-sees).
 - **Get in your way.** Clicks go straight through him. He doesn't take it personally.
+
+## What he sees
+
+Out of the box, Run only knows how long ago you last touched the mouse or keyboard, and
+where your windows and the Dock are. That is all he needs to run along their edges.
+
+If you tick "Climb on text and icons too" in his menu, he also gets eyes. macOS then asks
+you whether he may record the screen. If you say no, he carries on with the edges. If you
+say yes, this happens each time he looks:
+
+1. macOS hands him one picture of your windows and desktop icons, in memory.
+2. He turns it into a rough map. For each patch of 12 by 4 points it says "something" or
+   "nothing". A letter is about as big as a patch, so there is nothing left to read.
+3. The picture is thrown away, and then the map. He keeps the places of the ledges he
+   found, until he looks again.
+
+He looks when he comes out, when a window moves, and at most every 15 seconds while you
+work next to him. He never saves a picture, never shows it and never sends it. His code
+doesn't go online at all.
+
+You don't have to take our word for it. All of this is in one short file,
+[`src/eyes.rs`](src/eyes.rs). Its tests check that different words look the same to him,
+and that no other file takes pictures.
 
 ## Let him out
 
@@ -69,6 +90,16 @@ little runner in the top bar to make him more patient, or to send him home.
 Want to film him? Choose "Always, even while you work" in the same menu. He stays out,
 and your clicks go straight through him.
 
+Want him to climb on text and icons? Build him as a Mac app of his own first, so that the
+permission belongs to him alone and not to your whole Terminal:
+
+```bash
+./make-app.sh && open target/Rustless.app
+```
+
+He doesn't need the Terminal any more after that. macOS sees every new build as a new app,
+so it will ask you again after an update.
+
 Want to see the course from the picture? Send him to practice:
 
 ```bash
@@ -91,6 +122,7 @@ He lives on macOS. A holiday home on Windows is planned.
 | `src/scarf.rs` | The scarf. It has its own file. It earned it |
 | `src/recorded.rs` | How real people run, wave and yawn, from the files in `src/moves` |
 | `src/windows.rs` | Asks where your windows and the Dock are, and nothing else |
+| `src/eyes.rs` | Takes a look at the screen, and forgets the picture at once |
 | `src/desktop.rs` | Turns windows into things to climb |
 | `src/draw.rs` | Paints everything |
 | `src/topbar.rs` | The little runner in the top bar, and his menu |
@@ -101,7 +133,6 @@ New here? Start with `src/main.rs`, then read `src/mind.rs`.
 
 None of this works yet, but Run has been told, and he is stretching.
 
-- Climbing on what is inside your windows, not only on their edges
 - Vaults and wall runs
 - Things to collect, and things to fight
 

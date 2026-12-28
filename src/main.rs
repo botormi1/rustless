@@ -5,11 +5,12 @@
 //! `world` is where he lives, `mind` decides, `parkour` picks
 //! his moves, `run` is his body, `pose` works out
 //! how that body looks, `recorded` holds moves of real people, `scarf` trails behind
-//! him, `windows` finds the windows, `desktop` turns them into a world, `draw` paints it
+//! him, `windows` finds the windows, `eyes` finds what is in them, `desktop` turns them into a world, `draw` paints it
 //! all, and `topbar` is the icon at the top of the screen.
 
 mod desktop;
 mod draw;
+mod eyes;
 mod mind;
 mod parkour;
 mod pose;
@@ -34,6 +35,7 @@ const TIME_STEP: f32 = 1.0 / 120.0;
 const TIME_PER_PICTURE: Duration = Duration::from_micros(16_600);
 /// While he is out, windows rarely move, so he looks for changes only now and then.
 const TIME_BETWEEN_LOOKS: Duration = Duration::from_secs(2);
+const TIME_BETWEEN_PICTURES: Duration = Duration::from_secs(15);
 /// The most he catches up on after he was hidden, in seconds.
 const LONGEST_CATCH_UP: f32 = 600.0;
 
@@ -50,6 +52,12 @@ struct App {
     options: Options,
     /// The windows that the world was made from, in Run's own units.
     windows: Option<Vec<egui::Rect>>,
+    /// The ledges that his eyes have found, also in his units.
+    things: Vec<egui::Rect>,
+    has_looked: bool,
+    last_picture: Instant,
+    /// Has anybody touched the computer since then?
+    was_touched: bool,
     /// How high the Dock was at that moment.
     dock_height: f32,
     world: World,
@@ -70,6 +78,10 @@ impl App {
             top_bar,
             options,
             windows: None,
+            things: vec![],
+            has_looked: false,
+            last_picture: Instant::now(),
+            was_touched: false,
             dock_height: 0.0,
             world,
             run,
@@ -94,7 +106,8 @@ impl App {
     }
 
     /// Looks where the windows are. If anything has changed, he gets a new world.
-    fn look_around(&mut self, ctx: &egui::Context) {
+    fn look_around(&mut self, ctx: &egui::Context, still_for: f32) {
+        let since_last_look = self.last_look.elapsed().as_secs_f32();
         self.last_look = Instant::now();
         let layer = ctx.content_rect();
         let size = layer.size() / draw::SCALE;
@@ -109,20 +122,44 @@ impl App {
             return;
         }
 
-        // Windows are measured from the corner of the screen, and Run from his layer's.
+        // Everything is measured from the corner of the screen, and Run from his layer's.
         let corner = ctx.input(|input| input.viewport().inner_rect);
         let corner = corner.unwrap_or(layer).min.to_vec2();
-        let found = windows::find_windows().into_iter();
-        let windows: Vec<_> = found
-            .map(|window| window.translate(-corner) / draw::SCALE)
-            .collect();
-        let windows = Some(windows);
+        let to_his_units = |places: Vec<egui::Rect>| -> Vec<egui::Rect> {
+            let places = places.into_iter();
+            places
+                .map(|place| place.translate(-corner) / draw::SCALE)
+                .collect()
+        };
+        let found = windows::find_windows();
+        let windows = Some(to_his_units(found.places));
+        // Looking is more work than asking, so he only does it when something may be new:
+        // he has just come out, a window has moved, or you have touched something. And
+        // while you type, the ground shouldn't change under him all the time.
+        self.was_touched |= still_for < since_last_look;
+        let rested = self.last_picture.elapsed() > TIME_BETWEEN_PICTURES;
+        let may_be_new = !self.is_out || windows != self.windows || (self.was_touched && rested);
+        let things = match self.top_bar.eyes_open {
+            true if may_be_new || !self.has_looked => {
+                self.last_picture = Instant::now();
+                self.was_touched = false;
+                to_his_units(eyes::look(&found.numbers))
+            }
+            true => self.things.clone(),
+            false => vec![],
+        };
         let dock_height = windows::dock_height() / draw::SCALE;
-        if size != self.world.size || windows != self.windows || dock_height != self.dock_height {
-            let found = windows.as_deref().unwrap_or_default();
-            self.world = desktop::world_from(found, dock_height, size);
-            self.run = self.run.moved_to(&self.world);
+        self.has_looked = self.top_bar.eyes_open;
+        if size != self.world.size
+            || windows != self.windows
+            || things != self.things
+            || dock_height != self.dock_height
+        {
+            let places = windows.as_deref().unwrap_or_default();
+            self.world = desktop::world_from(places, &things, dock_height, size);
+            self.run.move_to(&self.world);
             self.windows = windows;
+            self.things = things;
             self.dock_height = dock_height;
         }
     }
@@ -159,9 +196,10 @@ impl eframe::App for App {
             return;
         }
 
-        if !self.is_out || self.last_look.elapsed() > TIME_BETWEEN_LOOKS {
+        let waited = self.last_look.elapsed() > TIME_BETWEEN_LOOKS;
+        if !self.is_out || (waited && self.run.is_on_his_feet()) {
             self.cover_screen(ui.ctx());
-            self.look_around(ui.ctx());
+            self.look_around(ui.ctx(), still_for);
             self.is_out = true;
         }
         self.catch_up();

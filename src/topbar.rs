@@ -2,6 +2,7 @@
 //!
 //! From here you can choose how long Run waits before he comes out, or send him home.
 
+use crate::eyes;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
@@ -23,8 +24,11 @@ pub struct TopBar {
     _icon: TrayIcon,
     choices: Vec<CheckMenuItem>,
     quit: MenuItem,
+    look: CheckMenuItem,
     /// The chosen waiting time in seconds.
     pub wait: f32,
+    /// May he look at the screen, or only ask where the windows are?
+    pub eyes_open: bool,
 }
 
 impl TopBar {
@@ -37,6 +41,9 @@ impl TopBar {
             menu.append(&choice)?;
             choices.push(choice);
         }
+        let look = CheckMenuItem::new("Climb on text and icons too", true, false, None);
+        menu.append(&PredefinedMenuItem::separator())?;
+        menu.append(&look)?;
         let quit = MenuItem::new("Send Run home (quit)", true, None);
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&quit)?;
@@ -51,7 +58,9 @@ impl TopBar {
             _icon: icon,
             choices,
             quit,
+            look,
             wait: WAITS[0].1,
+            eyes_open: false,
         })
     }
 
@@ -61,6 +70,10 @@ impl TopBar {
             if click.id == *self.quit.id() {
                 return true;
             }
+            if click.id == *self.look.id() {
+                // Ticking it is the only thing that makes macOS ask for permission.
+                self.eyes_open = !self.eyes_open && eyes::ask_to_look();
+            }
             let chosen = self.choices.iter().position(|c| *c.id() == click.id);
             if let Some(chosen) = chosen {
                 self.wait = WAITS[chosen].1;
@@ -68,6 +81,7 @@ impl TopBar {
                     choice.set_checked(i == chosen);
                 }
             }
+            self.look.set_checked(self.eyes_open);
         }
         false
     }

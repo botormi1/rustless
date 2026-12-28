@@ -6,9 +6,20 @@ use eframe::egui::Rect;
 /// Anything smaller than this, in points, is a helper window that nobody notices.
 const SMALLEST_WINDOW: f32 = 80.0;
 
-/// The windows on the screen, from the one in front to the one at the back.
+/// macOS keeps the desktop icons on this layer, far below the windows.
 #[cfg(target_os = "macos")]
-pub fn find_windows() -> Vec<Rect> {
+const ICON_LAYER: f64 = -2147483603.0;
+
+pub struct Windows {
+    /// Where the windows are, from the one in front to the one at the back.
+    pub places: Vec<Rect>,
+    /// What macOS calls them, and the layer with the desktop icons. `eyes.rs` needs these
+    /// numbers. The wallpaper is left out, because a photo is nothing to climb on.
+    pub numbers: Vec<u32>,
+}
+
+#[cfg(target_os = "macos")]
+pub fn find_windows() -> Windows {
     use core_foundation::base::{CFType, TCFType};
     use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
     use core_foundation::number::CFNumber;
@@ -17,13 +28,15 @@ pub fn find_windows() -> Vec<Rect> {
     use core_graphics::window as system;
     use eframe::egui::{pos2, vec2};
 
-    let on_screen =
-        system::kCGWindowListOptionOnScreenOnly | system::kCGWindowListExcludeDesktopElements;
+    let mut windows = Windows {
+        places: vec![],
+        numbers: vec![],
+    };
+    let on_screen = system::kCGWindowListOptionOnScreenOnly;
     let Some(list) = system::copy_window_info(on_screen, system::kCGNullWindowID) else {
-        return vec![];
+        return windows;
     };
 
-    let mut windows = vec![];
     for item in list.iter() {
         // SAFETY: macOS promises that every item in this list is such a dictionary.
         let window: CFDictionary<CFString, CFType> =
@@ -33,7 +46,12 @@ pub fn find_windows() -> Vec<Rect> {
             value.downcast::<CFNumber>()?.to_f64()
         };
         // Normal windows are on layer 0. Menus, the Dock and Run himself are above it.
-        let normal = number("kCGWindowLayer") == Some(0.0);
+        let layer = number("kCGWindowLayer");
+        let name = number("kCGWindowNumber").unwrap_or(0.0) as u32;
+        if layer == Some(ICON_LAYER) {
+            windows.numbers.push(name);
+        }
+        let normal = layer == Some(0.0);
         let can_be_seen = number("kCGWindowAlpha").is_some_and(|alpha| alpha > 0.1);
         let bounds = window
             .find(CFString::from_static_string("kCGWindowBounds"))
@@ -46,7 +64,8 @@ pub fn find_windows() -> Vec<Rect> {
             let corner = pos2(bounds.origin.x as f32, bounds.origin.y as f32);
             let size = vec2(bounds.size.width as f32, bounds.size.height as f32);
             if size.min_elem() > SMALLEST_WINDOW {
-                windows.push(Rect::from_min_size(corner, size));
+                windows.places.push(Rect::from_min_size(corner, size));
+                windows.numbers.push(name);
             }
         }
     }
@@ -55,8 +74,11 @@ pub fn find_windows() -> Vec<Rect> {
 
 /// Windows and Linux come later. Until then he only finds the ground there.
 #[cfg(not(target_os = "macos"))]
-pub fn find_windows() -> Vec<Rect> {
-    vec![]
+pub fn find_windows() -> Windows {
+    Windows {
+        places: vec![],
+        numbers: vec![],
+    }
 }
 
 /// How high the Dock is, in points: 0.0 when it is hidden or at the side.

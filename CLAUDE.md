@@ -18,6 +18,9 @@ A native Rust desktop character called Run. macOS first, Windows later.
 - Ask before adding a dependency, and say why it is needed.
 - Never save, log or send what is on the user's screen, and never commit
   screenshots of a real desktop.
+- `eyes.rs` is the only file that may get a picture of the screen. The picture and the map
+  stay private in there, and only places of ledges leave it. Test it with made-up
+  pictures, not with somebody's real screen.
 - Before committing, run `cargo fmt`, `cargo clippy` and `cargo test`.
 - Run is peak human, not superhuman. The limits for jumps and drops are at the top of
   `world.rs`, in his own units: he is 67 units tall, so a metre is about 38 units.

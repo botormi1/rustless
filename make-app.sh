@@ -1,0 +1,29 @@
+#!/bin/sh
+# Builds Run as a Mac app of his own. When macOS asks for a permission, it is then for
+# him alone, and not for Terminal and everything that you start there.
+set -e
+cd "$(dirname "$0")"
+cargo build --release
+
+app=target/Rustless.app
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS"
+cp target/release/rustless "$app/Contents/MacOS/rustless"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Rustless</string>
+    <key>CFBundleIdentifier</key><string>io.github.botormi1.rustless</string>
+    <key>CFBundleExecutable</key><string>rustless</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+# Signed without a paid Apple account, which is enough for the Mac that built him.
+codesign --force --sign - "$app"
+echo "Built $app"

@@ -20,6 +20,7 @@ const BRAKING: f32 = 950.0;
 const CLIMB_SPEED: f32 = 115.0;
 pub const TIME_TO_THROW: f32 = 0.6;
 const SLIDE_DOWN_SPEED: f32 = 330.0;
+const FASTEST_FALL: f32 = 470.0;
 const CRAWL_SPEED: f32 = 60.0;
 /// How quickly he slows down while he slides under something.
 const SLIDING_FRICTION: f32 = 170.0;
@@ -143,21 +144,56 @@ impl Run {
         Self::start_at(world, 0, pos2(600.0, world.perches[0].first.y), style)
     }
 
-    /// The same Run in a new world, on the nearest place where he can stand. When the
-    /// windows have moved, his old plans are of no use.
-    pub fn moved_to(&self, world: &World) -> Self {
-        let nearest_place = |perch: usize| {
-            let top = &world.perches[perch];
-            pos2(self.position.x.clamp(top.first.x, top.last.x), top.first.y)
+    /// Puts him into a new world, because the windows have moved. If the ground is still
+    /// there he hardly notices. If it is gone, he falls down to whatever is below.
+    pub fn move_to(&mut self, world: &World) {
+        let old_perch = self.perch;
+        let feet = self.position;
+        let below = |perch: &usize| {
+            let top = &world.perches[*perch];
+            let is_under_him = feet.x >= top.first.x - 6.0 && feet.x <= top.last.x + 6.0;
+            top.is_top() && is_under_him && top.first.y > feet.y - 4.0
         };
-        let distance = |perch: usize| nearest_place(perch).distance(self.position);
-        let places = world.destinations.iter().copied();
-        let perch = places.min_by(|a, b| distance(*a).total_cmp(&distance(*b)));
+        // The floor goes all the way, so there is always something.
+        let perch = (0..world.perches.len()).filter(below);
+        let height = |perch: usize| world.perches[perch].first.y;
+        let perch = perch.min_by(|a, b| height(*a).total_cmp(&height(*b)));
         let perch = perch.unwrap_or(0);
-        let mut run = Self::start_at(world, perch, nearest_place(perch), self.mind.style);
-        run.mind.energy = self.mind.energy;
-        run.mind.breathless = self.mind.breathless;
-        run
+        let ground = &world.perches[perch];
+        let land = pos2(feet.x.clamp(ground.first.x, ground.last.x), ground.first.y);
+
+        self.plan.clear();
+        self.rope = None;
+        self.perch = perch;
+        self.mind.look_again(world, perch, land);
+        let depth = land.y - feet.y;
+        let was_busy = self.on_wall || !self.is_on_his_feet();
+        self.on_wall = false;
+        self.grabs_next = false;
+        if depth > 4.0 {
+            self.velocity = vec2(0.0, 0.0);
+            self.position.x = land.x;
+            let seconds = (2.0 * depth / GRAVITY).sqrt();
+            let leap = Leap {
+                landing: Landing::Stick,
+                ..Leap::plain(perch, land)
+            };
+            self.start(Action::Fly { leap, seconds });
+        } else {
+            self.position = land;
+            if was_busy || old_perch != perch {
+                self.velocity.y = 0.0;
+                self.start(Action::Stand { seconds: 0.1 });
+            }
+        }
+    }
+
+    /// False while he jumps, climbs or swings. Then it is a bad moment to move his world.
+    pub fn is_on_his_feet(&self) -> bool {
+        matches!(
+            self.action,
+            Action::Stand { .. } | Action::Move { .. } | Action::Land { .. } | Action::Act(..)
+        )
     }
 
     fn start_at(world: &World, perch: usize, position: Pos2, style: f32) -> Self {
@@ -260,7 +296,8 @@ impl Run {
                 false
             }
             Action::Fly { leap, .. } => {
-                self.velocity.y += GRAVITY * dt;
+                // On a very long fall his scarf slows him down. Don't ask.
+                self.velocity.y = (self.velocity.y + GRAVITY * dt).min(FASTEST_FALL);
                 self.position += self.velocity * dt;
                 if self.velocity.y > 0.0 && self.position.y >= leap.land.y {
                     self.touch_down(world, leap);
