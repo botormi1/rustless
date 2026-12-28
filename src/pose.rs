@@ -4,6 +4,7 @@
 //! up. Angles are in radians: 0.0 hangs straight down (arms) or stands straight up
 //! (body), and positive leans or reaches forwards.
 
+use crate::draw::knock;
 use crate::mind::{Gesture, Trick};
 use crate::parkour::Landing;
 use crate::rope::GRIP_HEIGHT;
@@ -46,6 +47,8 @@ pub struct Pose {
 
 /// The finished figure, as points on the screen.
 pub struct Skeleton {
+    /// The way his face points. Its length is always 1.0.
+    pub ahead: Vec2,
     pub head: Pos2,
     pub eye: Pos2,
     pub neck: Pos2,
@@ -99,7 +102,11 @@ impl Pose {
         let slide = smooth((run.velocity.x.abs() - 75.0) / 50.0);
         let low = Pose::between(crawling(run.stride), sliding(), slide);
         pose = Pose::between(pose, low, smooth(crawl));
+        // Under a very low one he lies flat and wriggles through.
+        pose = Pose::between(pose, squeezing(run.stride), smooth(crawl * run.flat));
         pose.lean += run.sway * (1.0 - crawl);
+        // His eyes are already on the next target.
+        pose.nod -= run.gaze;
         pose.breathe(run);
         pose
     }
@@ -144,11 +151,11 @@ impl Pose {
     }
 
     /// Turns the pose into points on the screen.
-    pub fn skeleton(&self, feet: Pos2, turn: f32) -> Skeleton {
+    pub fn skeleton(&self, feet: Pos2, turn: f32, size: f32) -> Skeleton {
         let place = |point: Vec2| {
             let centre = vec2(0.0, self.pivot);
             let point = centre + rotate_forwards(point - centre, self.spin);
-            pos2(feet.x + point.x * turn, feet.y - point.y)
+            pos2(feet.x + point.x * turn * size, feet.y - point.y * size)
         };
 
         let shoulder = self.hip + upwards(self.lean) * TORSO;
@@ -165,7 +172,9 @@ impl Pose {
             [place(self.hip), place(knee), place(foot)]
         };
 
+        let ahead = rotate_forwards(vec2(1.0, 0.0), self.lean * 0.6 + self.nod + self.spin);
         Skeleton {
+            ahead: vec2(ahead.x * turn.signum(), -ahead.y),
             head: place(head),
             eye: place(eye),
             neck: place(shoulder + upwards(self.lean) * 2.0),
@@ -411,6 +420,25 @@ fn crawling(stride: f32) -> Pose {
         far_foot: vec2(-25.0 - 6.0 * swing, 1.5 + lift(stride + 0.5)),
         near_arm: arm_to(hip, lean, vec2(12.0 - 7.0 * swing, lift(stride + 0.5))),
         far_arm: arm_to(hip, lean, vec2(12.0 + 7.0 * swing, lift(stride))),
+        ..Pose::default()
+    }
+}
+
+/// Flat on his belly. One arm reaches out and pulls, and his hip wriggles after it.
+fn squeezing(stride: f32) -> Pose {
+    let pull = (stride * TAU).sin();
+    let wriggle = (stride * 2.0 * TAU).sin();
+    let hip = vec2(-9.0 + 1.5 * wriggle, 5.0 + 1.2 * wriggle.max(0.0));
+    let lean = 1.62 - 0.05 * wriggle;
+    Pose {
+        hip,
+        lean,
+        nod: -0.12,
+        look: 1.0,
+        near_foot: vec2(-37.5 - 1.5 * pull, 2.5),
+        far_foot: vec2(-37.5 + 1.5 * pull, 4.0),
+        near_arm: arm_to(hip, lean, vec2(26.0 + 8.0 * pull, 2.0)),
+        far_arm: arm_to(hip, lean, vec2(26.0 - 8.0 * pull, 2.5)),
         ..Pose::default()
     }
 }
@@ -799,6 +827,26 @@ fn acting(gesture: Gesture, time: f32, seconds: f32) -> Pose {
             },
             ..Pose::default()
         },
+        Gesture::Knock => {
+            let tap = knock(time);
+            let at_the_glass = Pose {
+                hip: stand.hip + vec2(0.0, -1.0),
+                lean: 0.1 + 0.03 * tap,
+                nod: 0.1 * (time * 1.3).sin(),
+                look: 0.0,
+                near_arm: Arm {
+                    shoulder: 1.1,
+                    elbow: 1.5 + 0.35 * tap,
+                },
+                // The other hand shades his eyes, to see in.
+                far_arm: Arm {
+                    shoulder: -0.6,
+                    elbow: 1.2,
+                },
+                ..stand
+            };
+            Pose::between(stand, at_the_glass, presence)
+        }
         Gesture::Nap => {
             // His head sinks slowly, then jerks up a little, and sinks again.
             let drowsy = (time / 4.3).fract().powf(0.6);

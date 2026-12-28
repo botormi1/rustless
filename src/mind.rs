@@ -40,6 +40,8 @@ pub enum Step {
     Swing(Swing, Leap),
     /// A trick that travels over the ground: a roll, a cartwheel or a handspring.
     Trick(Trick),
+    /// Touch the flag in passing. The next one is already waiting.
+    TakeFlag,
     Act(Gesture, f32),
 }
 
@@ -111,6 +113,8 @@ pub enum Gesture {
     Sit,
     SitOnEdge,
     Nap,
+    /// Comes up to the glass, looks at you, and knocks.
+    Knock,
 }
 
 impl Gesture {
@@ -141,7 +145,10 @@ pub struct Mind {
     /// He never does the same trick twice in a row.
     last_trick: Trick,
     last_swing: f32,
+    last_knock: f32,
+    /// Where his thoughts are. The flag stays behind until he has touched it.
     pub destination: Destination,
+    pub flag: Pos2,
     /// The links he still has to take to get there.
     route: VecDeque<Link>,
     clock: f32,
@@ -158,15 +165,18 @@ impl Mind {
             style,
             last_trick: Trick::Roll,
             last_swing: -20.0,
+            last_knock: -60.0,
             destination: Destination {
                 perch: here,
                 place: position,
             },
+            flag: position,
             route: VecDeque::new(),
             clock: 0.0,
             last_visit: vec![-60.0; world.perches.len()],
         };
         mind.choose_destination(world, here, position);
+        mind.flag = mind.destination.place;
         mind
     }
 
@@ -194,7 +204,7 @@ impl Mind {
         Condition {
             energy: self.energy,
             style: self.style,
-            wants_rope: self.clock - self.last_swing > 15.0,
+            wants_rope: self.clock - self.last_swing > 50.0,
         }
     }
 
@@ -204,12 +214,18 @@ impl Mind {
         let goal = self.destination;
         if here == goal.perch && (goal.place.x - position.x).abs() < 8.0 {
             self.choose_destination(world, here, position);
+            self.flag = self.destination.place;
             return self.celebrate(here, position);
         }
         // The more tired he is, the harder it gets to ignore.
         let tiredness_he_ignores = random_between(0.65, 0.9);
         if has_room && 1.0 - self.energy > tiredness_he_ignores {
             return self.rest(world, here, position);
+        }
+        // Now and then he remembers that somebody is watching.
+        if has_room && self.clock - self.last_knock > 150.0 && fastrand::f32() < 0.3 {
+            self.last_knock = self.clock;
+            return vec![Step::Act(Gesture::Knock, random_between(3.0, 4.4))];
         }
         self.travel(world, here, position, has_room)
     }
@@ -256,14 +272,24 @@ impl Mind {
         if has_room && fastrand::f32() < 0.35 * (1.0 - self.energy) {
             plan.push(self.excuse_to_stop());
         }
+        let mut took_flag = false;
         let mut links_left = fastrand::usize(2..=4);
         while links_left > 0 || !world.perches[perch].is_top() {
             links_left = links_left.saturating_sub(1);
             let Some(link) = self.route.pop_front() else {
                 // The last stretch: he is on the right box already.
-                let x = self.destination.place.x;
-                self.run_along(&mut plan, (perch, place), x, speed);
-                break;
+                let flag = self.destination.place;
+                self.run_along(&mut plan, (perch, place), flag.x, speed);
+                let stops_there = self.energy < 0.35 || fastrand::f32() < 0.25;
+                if stops_there || took_flag {
+                    break;
+                }
+                // He is in the flow, so he only touches it and runs on to the next.
+                took_flag = true;
+                plan.push(Step::TakeFlag);
+                self.choose_destination(world, perch, flag);
+                place = flag;
+                continue;
             };
             if world.perches[perch].is_top() {
                 self.run_along(&mut plan, (perch, place), link.leave.x, speed);
@@ -316,6 +342,10 @@ impl Mind {
         let choices: Vec<Trick> = tricks.iter().copied().filter(new).collect();
         self.last_trick = fastrand::choice(choices)?;
         Some(self.last_trick)
+    }
+
+    pub fn take_flag(&mut self) {
+        self.flag = self.destination.place;
     }
 
     /// Turns a link into steps for the body.

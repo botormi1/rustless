@@ -3,7 +3,8 @@
 //! This file opens the window and keeps time. The rest is split up like this:
 //! `world` is where he lives, `mind` decides, `parkour` picks
 //! his moves, `run` is his body, `pose` works out
-//! how that body looks, `scarf` trails behind him, and `draw` paints it all.
+//! how that body looks, `scarf` trails behind him, `touch` is how the desktop
+//! answers him, and `draw` paints it all.
 
 mod draw;
 mod mind;
@@ -12,6 +13,7 @@ mod pose;
 mod rope;
 mod run;
 mod scarf;
+mod touch;
 mod world;
 
 use eframe::egui;

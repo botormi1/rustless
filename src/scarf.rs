@@ -3,8 +3,8 @@
 
 use eframe::egui::{Pos2, Vec2, vec2};
 
-const LINKS: usize = 8;
-const LINK_LENGTH: f32 = 4.6;
+const LINKS: usize = 10;
+const LINK_LENGTH: f32 = 5.4;
 /// The part of its movement that cloth keeps from one time step to the next.
 const AIR_DRAG: f32 = 0.9;
 
@@ -37,7 +37,10 @@ impl Scarf {
         self.points[0] = neck;
         for i in 1..LINKS {
             let link: Vec2 = self.points[i] - self.points[i - 1];
-            self.points[i] = self.points[i - 1] + link.normalized() * LINK_LENGTH;
+            // Cloth can only be pulled, never pushed, so a short link stays as it is.
+            if link.length() > LINK_LENGTH {
+                self.points[i] = self.points[i - 1] + link.normalized() * LINK_LENGTH;
+            }
             self.points[i].y = self.points[i].y.min(floor - 1.5);
         }
     }
