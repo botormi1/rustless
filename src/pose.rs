@@ -4,7 +4,7 @@
 //! up. Angles are in radians: 0.0 hangs straight down (arms) or stands straight up
 //! (body), and positive leans or reaches forwards.
 
-use crate::mind::Gesture;
+use crate::mind::{Gesture, Trick};
 use crate::parkour::Landing;
 use crate::rope::GRIP_HEIGHT;
 use crate::run::{Action, Run};
@@ -65,19 +65,17 @@ impl Pose {
         let mut pose = match run.action {
             Action::Stand { .. } => standing(),
             Action::Move { .. } => striding(run.stride, run.velocity.x.abs()),
-            Action::WindUp { .. } if run.on_wall => ready_to_leave(time, run),
+            Action::WindUp { seconds, .. } if run.on_wall => ready_to_leave(time / seconds, run),
             Action::WindUp { seconds, .. } => winding_up(time / seconds),
             Action::Fly { leap, seconds } => {
                 if run.grabs_next {
                     reaching(time / seconds)
                 } else {
-                    flying(run.velocity.y, time / seconds, leap.flip)
+                    flying(run.velocity.y, time / seconds, leap.trick)
                 }
             }
-            Action::Shoot { hook, .. } => aiming(run, hook, time),
+            Action::FlyToRope { swing, .. } => shooting(run, swing.hook, time / swing.catch_time),
             Action::Swing { .. } => swinging(run),
-            Action::Haul { hang, .. } => hauled_up(run, hang),
-            Action::Rappel { .. } => sliding_down(run),
             Action::Climb { .. } => climbing(run.stride, run.wall_below),
             Action::PullUp { from, seconds, .. } => over_an_edge(run, from, time / seconds),
             Action::LowerDown { hang, seconds, .. } => {
@@ -89,12 +87,18 @@ impl Pose {
                 seconds,
             } => sticking(depth, time, seconds),
             Action::Land { depth, seconds, .. } => landing(depth, time / seconds),
-            Action::Roll { seconds } => rolling(time / seconds),
+            Action::Trick { trick, seconds } => match trick {
+                Trick::Cartwheel => wheeling(time / seconds, 0.45, 0.0),
+                Trick::Handspring => wheeling(time / seconds, 0.12, 9.0),
+                _ => rolling(time / seconds),
+            },
             Action::Act(gesture, seconds) => acting(gesture, time, seconds),
         };
-        // Under a low ceiling he goes down on his hands and knees.
+        // Under a low ceiling he slides if he is fast enough. Otherwise he crawls.
         let crawl = run.low * share_of_crawling(run);
-        pose = Pose::between(pose, crawling(run.stride), smooth(crawl));
+        let slide = smooth((run.velocity.x.abs() - 75.0) / 50.0);
+        let low = Pose::between(crawling(run.stride), sliding(), slide);
+        pose = Pose::between(pose, low, smooth(crawl));
         pose.lean += run.sway * (1.0 - crawl);
         pose.breathe(run);
         pose
@@ -272,7 +276,7 @@ fn winding_up(progress: f32) -> Pose {
     Pose::between(standing(), crouch, smooth(progress))
 }
 
-fn flying(fall_speed: f32, progress: f32, flip: bool) -> Pose {
+fn flying(fall_speed: f32, progress: f32, trick: Option<Trick>) -> Pose {
     let rising = Pose {
         hip: vec2(0.0, 30.0),
         lean: 0.2,
@@ -310,14 +314,21 @@ fn flying(fall_speed: f32, progress: f32, flip: bool) -> Pose {
         ..Pose::default()
     };
     let pose = Pose::between(rising, falling, smooth((fall_speed + 220.0) / 440.0));
-    if !flip {
-        return pose;
-    }
+    let direction = match trick {
+        Some(Trick::FrontFlip) => 1.0,
+        Some(Trick::BackFlip) => -1.0,
+        Some(Trick::Twist) => {
+            // Arms and legs close to the body make him turn faster.
+            let narrow = smooth((progress * PI).sin() * 1.8);
+            return Pose::between(pose, pencil(), narrow);
+        }
+        _ => return pose,
+    };
     // Tuck in the middle of the flight and open up again to land.
     let tuck = smooth((progress * PI).sin() * 1.6);
     let mut pose = Pose::between(pose, tucked(), tuck);
     pose.pivot = MIDDLE;
-    pose.spin = TAU * smooth(progress * 1.12 - 0.06);
+    pose.spin = direction * TAU * smooth(progress * 1.12 - 0.06);
     pose
 }
 
@@ -415,22 +426,14 @@ fn share_of_crawling(run: &Run) -> f32 {
     }
 }
 
-/// Points the hook at its target. His arm kicks back a little when it fires.
-fn aiming(run: &Run, hook: Pos2, time: f32) -> Pose {
+/// In mid-air he points the hook at its target. His arm kicks back when it fires.
+fn shooting(run: &Run, hook: Pos2, progress: f32) -> Pose {
     let target = vec2(
         (hook.x - run.position.x) * run.facing,
         run.position.y - hook.y,
     );
-    let kick = smooth((time - 0.25) / 0.05) * (1.0 - smooth((time - 0.3) / 0.15));
-    let mut pose = if run.on_wall {
-        climbing(run.stride, run.wall_below)
-    } else {
-        Pose {
-            lean: -0.05 - 0.08 * kick,
-            nod: -0.4,
-            ..standing()
-        }
-    };
+    let kick = smooth((progress - 0.35) / 0.08) * (1.0 - smooth((progress - 0.45) / 0.25));
+    let mut pose = flying(run.velocity.y - 150.0, progress, None);
     pose.near_arm = arm_to(pose.hip, pose.lean, target);
     pose.near_arm.elbow += 0.7 * kick;
     pose
@@ -458,51 +461,9 @@ fn swinging(run: &Run) -> Pose {
     }
 }
 
-/// One arm on the rope, the body trailing below it.
-fn hauled_up(run: &Run, hang: Pos2) -> Pose {
-    let ahead = (hang.x - run.position.x) * run.facing;
-    let above = (run.position.y - hang.y).max(30.0);
-    let hip = vec2(-2.0, 26.0);
-    let lean = 0.05;
-    let drift = (run.action_time * 7.0).sin();
-    Pose {
-        hip,
-        lean,
-        nod: -0.4,
-        look: 1.0,
-        spin: ahead.atan2(above) * 0.8,
-        pivot: GRIP_HEIGHT,
-        near_foot: vec2(4.0 + drift, 9.0),
-        far_foot: vec2(-7.0 - drift, -1.0),
-        near_arm: arm_to(hip, lean, vec2(1.0, GRIP_HEIGHT + 4.0)),
-        far_arm: Arm {
-            shoulder: -0.4,
-            elbow: 0.5,
-        },
-    }
-}
-
-/// Down a rope: one hand above, one hand braking, legs around the rope.
-fn sliding_down(run: &Run) -> Pose {
-    let hip = vec2(-5.0, 23.0);
-    let lean = 0.05;
-    let shiver = (run.action_time * 23.0).sin() * 0.4;
-    Pose {
-        hip,
-        lean,
-        nod: 0.35,
-        look: 1.0,
-        near_foot: vec2(3.0 + shiver, 3.0),
-        far_foot: vec2(1.0 - shiver, 0.0),
-        near_arm: arm_to(hip, lean, vec2(1.0, 60.0)),
-        far_arm: arm_to(hip, lean, vec2(1.0, 32.0)),
-        ..Pose::default()
-    }
-}
-
 /// The start of a leap from wall to wall. First only his head turns to find the
 /// target. Then one hand lets go, his body opens up, and he coils to push off.
-fn ready_to_leave(time: f32, run: &Run) -> Pose {
+fn ready_to_leave(progress: f32, run: &Run) -> Pose {
     let hold = climbing(run.stride, run.wall_below);
     let looking = Pose {
         look: -1.0,
@@ -521,8 +482,8 @@ fn ready_to_leave(time: f32, run: &Run) -> Pose {
         far_arm: arm_to(vec2(-7.0, 21.0), -0.25, vec2(WALL_GAP - 2.0, 56.0)),
         ..looking
     };
-    let looked = Pose::between(hold, looking, smooth(time / 0.18));
-    Pose::between(looked, coiled, smooth((time - 0.24) / 0.3))
+    let looked = Pose::between(hold, looking, smooth(progress / 0.33));
+    Pose::between(looked, coiled, smooth((progress - 0.45) / 0.5))
 }
 
 fn over_an_edge(run: &Run, hang: Pos2, progress: f32) -> Pose {
@@ -583,6 +544,74 @@ fn rolling(progress: f32) -> Pose {
         pivot: MIDDLE,
         spin: TAU * progress.min(1.0),
         ..tucked()
+    }
+}
+
+/// Over his hands and back onto his feet, long and stretched. `spread` opens his arms
+/// and legs like the spokes of a wheel, and `spring` throws him off the ground.
+fn wheeling(progress: f32, spread: f32, spring: f32) -> Pose {
+    let stretch = smooth((progress * PI).sin() * 2.2);
+    let up_in_the_air = spring * (progress * PI).sin();
+    let long = Pose {
+        hip: vec2(0.0, 30.0 + up_in_the_air),
+        lean: 0.0,
+        nod: -0.25,
+        look: 1.0,
+        near_foot: vec2(40.0 * spread, 3.0 + 10.0 * spread + up_in_the_air),
+        far_foot: vec2(-40.0 * spread, 3.0 + 10.0 * spread + up_in_the_air),
+        near_arm: Arm {
+            shoulder: PI - spread,
+            elbow: 0.0,
+        },
+        far_arm: Arm {
+            shoulder: PI + spread,
+            elbow: 0.0,
+        },
+        ..Pose::default()
+    };
+    Pose {
+        pivot: 37.0 + up_in_the_air,
+        spin: TAU * smooth(progress) * 0.5 + PI * progress.min(1.0),
+        ..Pose::between(striding(0.1, 200.0), long, stretch)
+    }
+}
+
+/// Straight and narrow, arms crossed in front of the chest.
+fn pencil() -> Pose {
+    Pose {
+        hip: vec2(0.0, 30.0),
+        look: 1.0,
+        near_foot: vec2(1.5, 0.5),
+        far_foot: vec2(-1.5, 3.0),
+        near_arm: Arm {
+            shoulder: 0.5,
+            elbow: 2.0,
+        },
+        far_arm: Arm {
+            shoulder: 0.3,
+            elbow: 2.2,
+        },
+        ..Pose::default()
+    }
+}
+
+/// Feet first under something low, one hand trailing on the ground.
+fn sliding() -> Pose {
+    let hip = vec2(-7.0, 6.0);
+    let lean = -0.95;
+    Pose {
+        hip,
+        lean,
+        nod: 0.75,
+        look: 1.0,
+        near_foot: vec2(21.0, 3.0),
+        far_foot: vec2(9.0, 1.0),
+        near_arm: Arm {
+            shoulder: 0.9,
+            elbow: 0.4,
+        },
+        far_arm: arm_to(hip, lean, vec2(-32.0, 1.0)),
+        ..Pose::default()
     }
 }
 

@@ -36,18 +36,10 @@ pub enum Step {
     },
     /// Let go of a wall and drop.
     LetGo(Leap),
-    /// Aim, and shoot a hook with a rope on it.
-    Shoot {
-        hook: Pos2,
-    },
+    /// Jump, catch a rope in mid-air, swing, and let go.
     Swing(Swing, Leap),
-    /// Be pulled up by the rope until he hangs from this place.
-    Haul {
-        to: usize,
-        hang: Pos2,
-    },
-    Rappel(Leap),
-    Roll,
+    /// A trick that travels over the ground: a roll, a cartwheel or a handspring.
+    Trick(Trick),
     Act(Gesture, f32),
 }
 
@@ -60,7 +52,7 @@ pub struct Leap {
     pub landing: Landing,
     /// Jump with both feet from a standstill, instead of from a run.
     pub standing: bool,
-    pub flip: bool,
+    pub trick: Option<Trick>,
 }
 
 impl Leap {
@@ -71,8 +63,39 @@ impl Leap {
             land,
             landing: Landing::Soft,
             standing: false,
-            flip: false,
+            trick: None,
         }
+    }
+}
+
+/// Moves that nobody needs, which is why they are fun.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Trick {
+    Roll,
+    Cartwheel,
+    Handspring,
+    FrontFlip,
+    BackFlip,
+    /// A full turn around his own axis, like a dancer.
+    Twist,
+}
+
+const TRICKS_ON_THE_GROUND: [Trick; 5] = [
+    Trick::Roll,
+    Trick::Cartwheel,
+    Trick::Handspring,
+    Trick::FrontFlip,
+    Trick::Twist,
+];
+const TRICKS_IN_THE_AIR: [Trick; 2] = [Trick::FrontFlip, Trick::Twist];
+
+/// How far he travels while he does a trick on the ground.
+pub fn length_of(trick: Trick) -> f32 {
+    match trick {
+        Trick::Roll => 92.0,
+        Trick::Cartwheel => 125.0,
+        Trick::Handspring => 135.0,
+        Trick::FrontFlip | Trick::BackFlip | Trick::Twist => 150.0,
     }
 }
 
@@ -115,8 +138,9 @@ pub struct Mind {
 
     /// From 0.0 (pure parkour: efficient) to 1.0 (free running: playful).
     style: f32,
-    /// He never shows off twice in a row.
-    just_showed_off: bool,
+    /// He never does the same trick twice in a row.
+    last_trick: Trick,
+    last_swing: f32,
     pub destination: Destination,
     /// The links he still has to take to get there.
     route: VecDeque<Link>,
@@ -132,7 +156,8 @@ impl Mind {
             restlessness: 0.6,
             breathless: 0.0,
             style,
-            just_showed_off: false,
+            last_trick: Trick::Roll,
+            last_swing: -20.0,
             destination: Destination {
                 perch: here,
                 place: position,
@@ -148,10 +173,10 @@ impl Mind {
     /// Feelings drift all the time. `effort` is 0.0 when still and 1.0 in a sprint.
     pub fn feel(&mut self, dt: f32, effort: f32, resting: bool) {
         self.clock += dt;
-        let recovery = if resting { 0.055 } else { 0.004 };
+        let recovery = if resting { 0.09 } else { 0.004 };
         let drift = |value: f32, per_second: f32| (value + per_second * dt).clamp(0.0, 1.0);
 
-        self.energy = drift(self.energy, recovery - 0.03 * effort);
+        self.energy = drift(self.energy, recovery - 0.016 * effort);
         self.restlessness = drift(self.restlessness, 0.03 - 0.12 * effort);
         self.breathless = drift(self.breathless, 0.18 * effort - 0.07);
     }
@@ -169,6 +194,7 @@ impl Mind {
         Condition {
             energy: self.energy,
             style: self.style,
+            wants_rope: self.clock - self.last_swing > 15.0,
         }
     }
 
@@ -178,34 +204,44 @@ impl Mind {
         let goal = self.destination;
         if here == goal.perch && (goal.place.x - position.x).abs() < 8.0 {
             self.choose_destination(world, here, position);
-            return self.celebrate();
+            return self.celebrate(here, position);
         }
         // The more tired he is, the harder it gets to ignore.
-        let tiredness_he_ignores = random_between(0.55, 0.85);
+        let tiredness_he_ignores = random_between(0.65, 0.9);
         if has_room && 1.0 - self.energy > tiredness_he_ignores {
             return self.rest(world, here, position);
         }
         self.travel(world, here, position, has_room)
     }
 
-    /// Picks a place he hasn't been to for a while, and works out how to get there.
+    /// Thinks of a few places he hasn't been to for a while, and picks the one with the
+    /// most fun way to get there.
     fn choose_destination(&mut self, world: &World, here: usize, position: Pos2) {
-        let mut best = 0.0;
+        let mut ideas = vec![];
         for &perch in &world.destinations {
             let away_for = self.clock - self.last_visit[perch];
-            let appeal = away_for * random_between(0.3, 1.0);
             let top = &world.perches[perch];
             let x = random_between(top.first.x + 8.0, top.last.x - 8.0);
             let place = pos2(x, top.first.y);
-            let has_room = world.headroom(place) > STANDING_ROOM;
-            if perch != here && has_room && appeal > best {
-                best = appeal;
-                self.destination = Destination { perch, place };
+            if perch != here && world.headroom(place) > STANDING_ROOM {
+                let appeal = away_for * random_between(0.3, 1.0);
+                ideas.push((appeal, Destination { perch, place }));
             }
         }
-        let goal = (self.destination.perch, self.destination.place);
-        let route = parkour::find_route(world, (here, position), goal, self.condition());
-        self.route = route.unwrap_or_default().into();
+        ideas.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+        let mut least_boredom = f32::INFINITY;
+        for (_, idea) in ideas.into_iter().take(5) {
+            let goal = (idea.perch, idea.place);
+            let route = parkour::find_route(world, (here, position), goal, self.condition());
+            if let Some(route) = route
+                && route.boredom < least_boredom
+            {
+                least_boredom = route.boredom;
+                self.destination = idea;
+                self.route = route.links.into();
+            }
+        }
     }
 
     /// The next stretch of the journey. It always ends on his feet, never on a wall.
@@ -216,19 +252,21 @@ impl Mind {
         // One speed for the whole stretch, so that he moves with purpose.
         let speed = self.pace();
 
-        if has_room && fastrand::f32() < 0.05 + 0.4 * self.style * self.restlessness {
-            plan.extend(self.moment_of_fun(here, position));
+        // When he is fresh he keeps moving. When he is tired he finds excuses to stop.
+        if has_room && fastrand::f32() < 0.35 * (1.0 - self.energy) {
+            plan.push(self.excuse_to_stop());
         }
         let mut links_left = fastrand::usize(2..=4);
         while links_left > 0 || !world.perches[perch].is_top() {
             links_left = links_left.saturating_sub(1);
             let Some(link) = self.route.pop_front() else {
                 // The last stretch: he is on the right box already.
-                self.run_along(&mut plan, place.x, self.destination.place.x, speed);
+                let x = self.destination.place.x;
+                self.run_along(&mut plan, (perch, place), x, speed);
                 break;
             };
             if world.perches[perch].is_top() {
-                self.run_along(&mut plan, place.x, link.leave.x, speed);
+                self.run_along(&mut plan, (perch, place), link.leave.x, speed);
             } else {
                 plan.push(Step::ClimbTo(link.leave.y));
             }
@@ -239,20 +277,45 @@ impl Mind {
         plan
     }
 
-    /// Runs along a box. On a long stretch he may throw in a roll for fun.
-    fn run_along(&mut self, plan: &mut Vec<Step>, from: f32, to: f32, speed: f32) {
-        if (to - from).abs() > 260.0 && self.feels_like_showing_off(1.0) {
-            let middle = from + (to - from) * random_between(0.3, 0.5);
-            plan.push(Step::MoveTo { x: middle, speed });
-            plan.push(Step::Roll);
+    /// Runs along a box, and strings tricks together where there is room for them.
+    fn run_along(
+        &mut self,
+        plan: &mut Vec<Step>,
+        (perch, from): (usize, Pos2),
+        to: f32,
+        speed: f32,
+    ) {
+        let direction = (to - from.x).signum();
+        let mut x = from.x + direction * random_between(20.0, 70.0);
+        while let Some(trick) = self.pick_trick(&TRICKS_ON_THE_GROUND, 1.0) {
+            let end = x + direction * length_of(trick);
+            // Leave room for a few steps before whatever comes next.
+            if (to - end) * direction < 20.0 {
+                break;
+            }
+            plan.push(Step::MoveTo { x, speed });
+            plan.push(match trick {
+                Trick::FrontFlip | Trick::BackFlip | Trick::Twist => Step::Jump(Leap {
+                    trick: Some(trick),
+                    ..Leap::plain(perch, pos2(end, from.y))
+                }),
+                _ => Step::Trick(trick),
+            });
+            // Often the next trick follows at once, and that makes a combo.
+            let steps_between = if fastrand::bool() { 10.0 } else { 120.0 };
+            x = end + direction * steps_between;
         }
         plan.push(Step::MoveTo { x: to, speed });
     }
 
-    fn feels_like_showing_off(&mut self, margin: f32) -> bool {
-        let chance = parkour::chance_of_flair(self.condition(), margin);
-        self.just_showed_off = !self.just_showed_off && fastrand::f32() < chance;
-        self.just_showed_off
+    fn pick_trick(&mut self, tricks: &[Trick], margin: f32) -> Option<Trick> {
+        if fastrand::f32() > parkour::chance_of_trick(self.condition(), margin) {
+            return None;
+        }
+        let new = |trick: &Trick| *trick != self.last_trick;
+        let choices: Vec<Trick> = tricks.iter().copied().filter(new).collect();
+        self.last_trick = fastrand::choice(choices)?;
+        Some(self.last_trick)
     }
 
     /// Turns a link into steps for the body.
@@ -271,24 +334,26 @@ impl Mind {
         match link.way {
             Way::Jump => {
                 let drop = link.arrive.y - link.leave.y;
-                let speed = launch(link.leave, link.arrive).0.x;
-                let margin = parkour::margin(speed, false, self.energy);
+                let (velocity, flight_time) = launch(link.leave, link.arrive);
+                let margin = parkour::margin(velocity.x, false, self.energy);
                 // Before a deep drop, or a jump near his limit, he may look first.
-                if (drop > 90.0 || margin < 0.15) && fastrand::f32() < 0.3 {
-                    plan.push(Step::Act(Gesture::PeekDown, random_between(0.6, 1.3)));
+                let hesitates = 0.5 * (1.0 - self.energy);
+                if (drop > 90.0 || margin < 0.1) && fastrand::f32() < hesitates {
+                    plan.push(Step::Act(Gesture::PeekDown, random_between(0.5, 1.0)));
                 }
                 if goal.is_top() {
-                    leap.standing = leap.landing == Landing::Stick
-                        && parkour::jumps_from_standstill(&link, goal, self.energy);
-                    let time_to_flip = drop > 25.0 && !leap.standing;
-                    leap.flip = time_to_flip && self.feels_like_showing_off(margin);
+                    leap.standing = parkour::jumps_from_standstill(&link, goal, self.energy);
+                    // A trick needs time in the air.
+                    if flight_time > 0.38 && !leap.standing {
+                        leap.trick = self.pick_trick(&TRICKS_IN_THE_AIR, margin);
+                    }
                 }
                 plan.push(Step::Jump(leap));
             }
             Way::LetGo => plan.push(Step::LetGo(leap)),
             Way::PullUp => {
                 plan.push(Step::PullUp { to: link.to });
-                if self.energy < 0.4 && fastrand::bool() {
+                if self.energy < 0.3 && fastrand::bool() {
                     plan.push(Step::Act(Gesture::CatchBreath, random_between(1.2, 2.0)));
                 }
             }
@@ -302,51 +367,39 @@ impl Mind {
                 });
             }
             Way::Swing(swing) => {
-                plan.push(Step::Face(swing.direction()));
-                plan.push(Step::Shoot { hook: swing.hook });
+                self.last_swing = self.clock;
+                leap.trick = self.pick_trick(&TRICKS_IN_THE_AIR, 1.0);
                 plan.push(Step::Swing(swing, leap));
             }
-            Way::Haul { hook } => {
-                if let Surface::Wall(facing) = goal.surface {
-                    plan.push(Step::Face(facing));
-                }
-                plan.push(Step::Shoot { hook });
-                plan.push(Step::Haul {
-                    to: link.to,
-                    hang: link.arrive,
-                });
-            }
-            Way::Rappel { hook } => {
-                plan.push(Step::Shoot { hook });
-                plan.push(Step::Rappel(leap));
-            }
         }
     }
 
-    fn moment_of_fun(&self, here: usize, position: Pos2) -> Vec<Step> {
-        let hop = |flip| {
-            Step::Jump(Leap {
-                flip,
-                ..Leap::plain(here, position)
-            })
-        };
-        match fastrand::u32(0..6) {
-            0 if self.energy > 0.5 && self.style > 0.0 => vec![hop(true)],
-            1 if self.energy > 0.4 => vec![hop(false); fastrand::usize(1..=3)],
-            2 => vec![Step::Act(Gesture::TapFoot, random_between(1.0, 2.0))],
-            3 => vec![Step::Act(Gesture::Stretch, random_between(1.4, 2.2))],
-            _ => vec![Step::Act(Gesture::LookAround, random_between(1.0, 2.6))],
-        }
-    }
-
-    /// He made it! Sometimes that calls for a dance, sometimes only for a look around.
-    fn celebrate(&self) -> Vec<Step> {
-        let cheer = Step::Act(Gesture::Cheer, random_between(0.9, 1.9));
-        let look = Step::Act(Gesture::LookAround, random_between(0.8, 2.2));
+    fn excuse_to_stop(&self) -> Step {
         match fastrand::u32(0..4) {
-            0 => vec![cheer, look],
-            1 => vec![look],
-            _ => vec![cheer],
+            0 => Step::Act(Gesture::TapFoot, random_between(1.0, 2.0)),
+            1 => Step::Act(Gesture::Stretch, random_between(1.4, 2.2)),
+            _ => Step::Act(Gesture::LookAround, random_between(1.0, 2.0)),
+        }
+    }
+
+    /// He made it! Mostly that is a reason to go faster, sometimes one to show off.
+    fn celebrate(&mut self, here: usize, position: Pos2) -> Vec<Step> {
+        let cheer = Step::Act(Gesture::Cheer, random_between(0.6, 1.2));
+        if self.energy < 0.4 {
+            let look = Step::Act(Gesture::LookAround, random_between(0.8, 1.8));
+            return if fastrand::bool() {
+                vec![cheer]
+            } else {
+                vec![look]
+            };
+        }
+        match self.pick_trick(&[Trick::BackFlip, Trick::Twist], 1.0) {
+            Some(trick) if fastrand::bool() => vec![Step::Jump(Leap {
+                trick: Some(trick),
+                ..Leap::plain(here, position)
+            })],
+            _ if fastrand::f32() < 0.25 => vec![cheer],
+            _ => vec![],
         }
     }
 
@@ -355,7 +408,7 @@ impl Mind {
         if self.breathless > 0.4 {
             plan.push(Step::Act(Gesture::CatchBreath, random_between(2.0, 4.0)));
         }
-        let long = random_between(7.0, 13.0);
+        let long = random_between(4.5, 7.5);
         if self.energy < 0.3 && fastrand::bool() {
             plan.push(Step::Act(Gesture::Sit, random_between(2.0, 4.0)));
             plan.push(Step::Act(Gesture::Nap, long * 1.2));
@@ -378,15 +431,15 @@ impl Mind {
         plan
     }
 
-    /// Fresh legs sprint, tired legs walk.
+    /// Fresh legs sprint, tired legs trot.
     fn pace(&self) -> f32 {
         let keen = self.energy + random_between(-0.12, 0.12);
-        if keen > 0.55 {
+        if keen > 0.4 {
             SPRINT * random_between(0.85, 1.0)
-        } else if keen > 0.25 {
+        } else if keen > 0.15 {
             JOG * random_between(0.85, 1.15)
         } else {
-            WALK * random_between(0.95, 1.2)
+            JOG * random_between(0.6, 0.75)
         }
     }
 }

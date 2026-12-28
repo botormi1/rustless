@@ -22,11 +22,13 @@ const BODY_HEIGHT: f32 = 66.0;
 /// Jumping up onto something, and jumping up to grab something.
 const HIGHEST_JUMP: f32 = 45.0;
 const HIGHEST_GRAB: f32 = 52.0;
+/// Kicking off one wall to get higher up on another, about a metre.
+const HIGHEST_WALL_JUMP: f32 = 38.0;
 /// About three metres. Anything deeper needs a wall or a rope.
 const DEEPEST_DROP: f32 = 115.0;
 const DEEPEST_DROP_FROM_WALL: f32 = 80.0;
-/// About eight metres of rope, from his hand to the hook.
-const ROPE_LENGTH: f32 = 300.0;
+/// About seven metres of rope, from his hand to the hook.
+const ROPE_LENGTH: f32 = 260.0;
 const FASTEST_JUMP: f32 = 330.0;
 const FASTEST_WALL_JUMP: f32 = 250.0;
 
@@ -88,14 +90,6 @@ pub enum Way {
     /// Turn around at the edge and hang from it by the hands.
     LowerDown,
     Swing(Swing),
-    /// Shoot a hook at an edge and be hauled up towards it.
-    Haul {
-        hook: Pos2,
-    },
-    /// Slide down a rope.
-    Rappel {
-        hook: Pos2,
-    },
 }
 
 pub struct World {
@@ -113,7 +107,7 @@ pub struct World {
 
 /// The things on a busy screen with a chat window, as left, top, right, bottom.
 /// One day this list comes from the real screen.
-const BUSY_SCREEN: [[f32; 4]; 53] = [
+const BUSY_SCREEN: &[[f32; 4]] = &[
     // A side bar.
     [18.0, 56.0, 73.0, 73.0],
     [18.0, 91.0, 90.0, 107.0],
@@ -145,9 +139,12 @@ const BUSY_SCREEN: [[f32; 4]; 53] = [
     [328.0, 624.0, 448.0, 742.0],
     [313.0, 800.0, 871.0, 845.0],
     // A second panel.
-    [1014.0, 90.0, 1477.0, 366.0],
+    [1014.0, 90.0, 1477.0, 156.0],
+    [1014.0, 196.0, 1420.0, 262.0],
+    [1014.0, 302.0, 1477.0, 366.0],
     [932.0, 401.0, 1438.0, 438.0],
-    [932.0, 469.0, 1477.0, 664.0],
+    [932.0, 478.0, 1400.0, 540.0],
+    [932.0, 586.0, 1477.0, 652.0],
     [963.0, 695.0, 1128.0, 711.0],
     [917.0, 800.0, 1492.0, 845.0],
     // Small things in the emptier corners, so that there is always a next hold.
@@ -171,6 +168,14 @@ const BUSY_SCREEN: [[f32; 4]; 53] = [
     [848.0, 370.0, 882.0, 386.0],
     [848.0, 260.0, 882.0, 276.0],
     [848.0, 150.0, 882.0, 166.0],
+    [180.0, 72.0, 250.0, 87.0],
+    [212.0, 134.0, 268.0, 149.0],
+    [176.0, 192.0, 246.0, 207.0],
+    [208.0, 250.0, 268.0, 265.0],
+    [176.0, 312.0, 240.0, 327.0],
+    [926.0, 130.0, 984.0, 144.0],
+    [926.0, 215.0, 984.0, 229.0],
+    [926.0, 300.0, 984.0, 314.0],
 ];
 /// The lines between the panels of that window, from top to bottom.
 const BUSY_SCREEN_LINES: [f32; 2] = [287.5, 897.0];
@@ -180,9 +185,12 @@ impl World {
     pub fn busy_screen(size: Vec2) -> Self {
         let scale = size / BUSY_SCREEN_SIZE;
         let place = |x: f32, y: f32| pos2(x * scale.x, y * scale.y);
-        let boxes = BUSY_SCREEN.map(|[left, top, right, bottom]| {
-            Rect::from_min_max(place(left, top), place(right, bottom))
-        });
+        let boxes: Vec<Rect> = BUSY_SCREEN
+            .iter()
+            .map(|[left, top, right, bottom]| {
+                Rect::from_min_max(place(*left, *top), place(*right, *bottom))
+            })
+            .collect();
         let pipes = BUSY_SCREEN_LINES.map(|x| x * scale.x);
         Self::new(size, &boxes, &pipes)
     }
@@ -262,7 +270,13 @@ impl World {
         self.links = (0..count)
             .map(|from| {
                 let others = (0..count).filter(|to| *to != from);
-                others.flat_map(|to| self.ways_between(from, to)).collect()
+                let mut ways: Vec<Link> =
+                    others.flat_map(|to| self.ways_between(from, to)).collect();
+                if self.perches[from].is_top() {
+                    let swings = (0..20_000).filter_map(|_| self.imagine_swing(from));
+                    ways.extend(swings.take(8));
+                }
+                ways
             })
             .collect();
     }
@@ -279,12 +293,6 @@ impl World {
         }
         let mut ways = several(60, &|| self.imagine_jump(start, goal, to));
         ways.extend(self.straight_down(start, goal, to));
-        if ways.is_empty() && start.is_top() {
-            ways = match goal.surface {
-                Surface::Top => several(1500, &|| self.imagine_swing(start, goal, to)),
-                Surface::Wall(_) => several(12, &|| self.imagine_haul(start, goal, to)),
-            };
-        }
         ways
     }
 
@@ -347,7 +355,7 @@ impl World {
             (Surface::Wall(facing), Surface::Top) => {
                 let edge = near_end(goal, -facing);
                 let landing = random_between(8.0, 50.0);
-                let leave = start.place_near(goal.first.y + random_between(-80.0, 12.0));
+                let leave = start.place_near(goal.first.y + random_between(-80.0, 20.0));
                 (leave, edge - facing * vec2(landing, 0.0))
             }
             (Surface::Wall(facing), Surface::Wall(other)) => {
@@ -356,7 +364,7 @@ impl World {
                 }
                 let arrive = goal.random_place();
                 (
-                    start.place_near(arrive.y + random_between(-50.0, 12.0)),
+                    start.place_near(arrive.y + random_between(-50.0, HIGHEST_WALL_JUMP)),
                     arrive,
                 )
             }
@@ -394,107 +402,84 @@ impl World {
         let arrive = pos2(start.last.x, goal.first.y);
         let drop = arrive.y - start.last.y;
         let column = Rect::from_min_max(start.last, arrive).expand2(vec2(WALL_GAP - 1.0, -1.0));
-        if drop < 5.0 || !goal.has(arrive) || self.hits_a_box(column) {
+        let good_drop = (5.0..DEEPEST_DROP_FROM_WALL).contains(&drop);
+        if !good_drop || !goal.has(arrive) || self.hits_a_box(column) {
             return None;
         }
-        let way = if drop <= DEEPEST_DROP_FROM_WALL {
-            Way::LetGo
-        } else {
-            let hook = self.hook_beside(start)?;
-            if arrive.y - GRIP_HEIGHT - hook.y > ROPE_LENGTH {
-                return None;
-            }
-            Way::Rappel { hook }
-        };
         Some(Link {
             to,
             leave: start.last,
             arrive,
-            way,
+            way: Way::LetGo,
         })
     }
 
-    /// Where a hook holds on to a wall: just above his hands at its lowest place.
-    fn hook_beside(&self, wall: &Perch) -> Option<Pos2> {
-        let Surface::Wall(facing) = wall.surface else {
-            return None;
-        };
-        let edge = self.boxes[wall.on_box?].top();
-        let height = (wall.last.y - HAND_HEIGHT - 20.0).max(edge);
-        Some(pos2(wall.last.x + facing * WALL_GAP, height))
-    }
-
-    /// Hook on to the bottom of a box somewhere above, swing, and let go.
-    fn imagine_swing(&self, start: &Perch, goal: &Perch, to: usize) -> Option<Link> {
+    /// Jump off an edge, hook on to the bottom of a box in mid-air, swing, and let go.
+    fn imagine_swing(&self, from: usize) -> Option<Link> {
+        let start = &self.perches[from];
         let direction = random_direction();
         let leave = near_end(start, -direction);
+        let jump = vec2(
+            direction * random_between(200.0, 290.0),
+            -random_between(130.0, 240.0),
+        );
+        let catch_time = random_between(0.25, 0.6);
         let above = self.boxes[fastrand::usize(1..self.boxes.len())];
         let hook = pos2(
             random_between(above.left() + 6.0, above.right() - 6.0),
             above.bottom(),
         );
 
-        let hands = leave - vec2(0.0, GRIP_HEIGHT);
-        let rope = hands - hook;
+        let falling = vec2(0.0, GRAVITY * catch_time);
+        let feet = leave + (jump + falling / 2.0) * catch_time;
+        let rope = feet - vec2(0.0, GRIP_HEIGHT) - hook;
         let start_angle = rope.x.atan2(rope.y);
-        let good_angle = (0.4..1.1).contains(&(-start_angle * direction));
-        if !good_angle || !(80.0..ROPE_LENGTH).contains(&rope.length()) {
+        let good_angle = (0.35..1.15).contains(&(-start_angle * direction));
+        if !good_angle || !(70.0..ROPE_LENGTH).contains(&rope.length()) {
             return None;
         }
+        // The rope only lets him move along its arc, so that part of his speed is kept.
+        let along = direction * vec2(start_angle.cos(), -start_angle.sin());
         let swing = Swing {
+            jump,
+            catch_time,
             hook,
             length: rope.length(),
             start_angle,
-            release_angle: direction * random_between(0.2, 0.95) * start_angle.abs(),
+            start_speed: (jump + falling).dot(along),
+            release_angle: direction * random_between(0.25, 1.0),
         };
+        let slowest = swing.speed_at(swing.release_angle);
+        if swing.start_speed < 80.0 || slowest < 90.0 {
+            return None;
+        }
 
-        // After letting go he flies on, so work out where he comes down.
+        // After letting go he flies on. Does he come down on top of something?
         let release = swing.hands_at(swing.release_angle) + vec2(0.0, GRIP_HEIGHT);
         let velocity = swing.velocity_at(swing.release_angle);
         let highest = release.y - velocity.y.min(0.0).powi(2) / (2.0 * GRAVITY);
-        let drop = goal.first.y - highest;
-        if !(4.0..DEEPEST_DROP).contains(&drop) {
-            return None;
-        }
-        let flight_time = -velocity.y.min(0.0) / GRAVITY + (2.0 * drop / GRAVITY).sqrt();
-        let arrive = pos2(release.x + velocity.x * flight_time, goal.first.y);
-
-        let possible = goal.has(arrive)
-            && (arrive.x - leave.x).abs() > 130.0
-            && self.can_swing(&swing)
-            && self.can_leap(release, (velocity, flight_time));
-        possible.then_some(Link {
-            to,
-            leave,
-            arrive,
-            way: Way::Swing(swing),
-        })
-    }
-
-    /// Hook on to an edge high above and be hauled up to the wall below it.
-    fn imagine_haul(&self, start: &Perch, goal: &Perch, to: usize) -> Option<Link> {
-        let Surface::Wall(facing) = goal.surface else {
-            return None;
+        let lands_on = |goal: &Perch| {
+            let drop = goal.first.y - highest;
+            let flight_time = time_to_fall(goal.first.y - release.y, velocity.y);
+            let arrive = pos2(release.x + velocity.x * flight_time, goal.first.y);
+            let good = goal.is_top()
+                && (4.0..DEEPEST_DROP).contains(&drop)
+                && goal.has(arrive)
+                && (arrive.x - leave.x).abs() > 130.0
+                && self.can_leap(release, (velocity, flight_time));
+            good.then_some(arrive)
         };
-        // The rope only takes him to the bottom of the wall. The rest is climbing.
-        let arrive = goal.last;
-        let away = random_between(0.0, 150.0);
-        let leave = pos2(arrive.x - facing * away, start.first.y);
-        let height = leave.y - arrive.y;
-        if !start.has(leave) || height < 50.0 || away > height {
+        if !self.can_leap(leave, (jump, catch_time)) || !self.can_swing(&swing) {
             return None;
         }
-        let blocked = (1..20).any(|step| {
-            let feet = leave + (arrive - leave) * (step as f32 / 20.0);
-            self.hits_body(feet - vec2(0.0, 1.0), BODY_HEIGHT, 6.0)
-        });
-        let hook = self.hook_beside(goal)?;
-        let hand = leave - vec2(0.0, GRIP_HEIGHT);
-        (!blocked && hand.distance(hook) < ROPE_LENGTH).then_some(Link {
+        let mut goals = self.perches.iter().enumerate();
+        let (to, arrive) = goals.find_map(|(to, goal)| Some((to, lands_on(goal)?)))?;
+        let way = Way::Swing(swing);
+        (to != from).then_some(Link {
             to,
             leave,
             arrive,
-            way: Way::Haul { hook },
+            way,
         })
     }
 
@@ -566,8 +551,8 @@ fn human_jump(start: Surface, goal: Surface, leave: Pos2, arrive: Pos2) -> bool 
     let (highest, deepest, fastest) = match (start, goal) {
         (Surface::Top, Surface::Top) => (HIGHEST_JUMP, DEEPEST_DROP, FASTEST_JUMP),
         (Surface::Top, Surface::Wall(_)) => (HIGHEST_GRAB, 30.0, FASTEST_JUMP),
-        (Surface::Wall(_), Surface::Top) => (12.0, DEEPEST_DROP_FROM_WALL, FASTEST_WALL_JUMP),
-        (Surface::Wall(_), Surface::Wall(_)) => (12.0, 50.0, FASTEST_WALL_JUMP),
+        (Surface::Wall(_), Surface::Top) => (20.0, DEEPEST_DROP_FROM_WALL, FASTEST_WALL_JUMP),
+        (Surface::Wall(_), Surface::Wall(_)) => (HIGHEST_WALL_JUMP, 50.0, FASTEST_WALL_JUMP),
     };
     // Leaping off a wall is always away from it, with at least enough room to turn around.
     let away = match start {
@@ -591,6 +576,11 @@ pub fn launch(start: Pos2, land: Pos2) -> (Vec2, f32) {
         vec2(distance / flight_time, -GRAVITY * time_up),
         flight_time,
     )
+}
+
+/// How long he falls until he is this far below, if he starts at this speed.
+pub fn time_to_fall(depth: f32, speed: f32) -> f32 {
+    ((speed * speed + 2.0 * GRAVITY * depth).max(0.0).sqrt() - speed) / GRAVITY
 }
 
 /// The end he meets first when he comes towards a top in this direction.
@@ -650,13 +640,8 @@ mod tests {
         let world = World::busy_screen(vec2(3024.0, 1770.0));
         for link in world.links.iter().flatten() {
             let drop = link.arrive.y - link.leave.y;
-            let hand = link.leave - vec2(0.0, GRIP_HEIGHT);
             match link.way {
                 Way::Jump | Way::LetGo => assert!(drop <= DEEPEST_DROP, "a drop of {drop}"),
-                Way::Haul { hook } => assert!(hand.distance(hook) <= ROPE_LENGTH),
-                Way::Rappel { hook } => {
-                    assert!(link.arrive.y - GRIP_HEIGHT - hook.y <= ROPE_LENGTH);
-                }
                 Way::Swing(swing) => assert!(swing.length <= ROPE_LENGTH),
                 Way::PullUp | Way::LowerDown => {}
             }

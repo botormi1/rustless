@@ -1,7 +1,7 @@
 //! Run's sense for parkour: which way to go, and how to land.
 //!
-//! Every move has a price in seconds, with effort and risk added. Plain moves are
-//! cheap, so a special move only appears when the situation asks for it.
+//! Every move has a price in seconds, with effort, risk and boredom added. Long runs
+//! and long climbs bore him, so he looks for ways with a lot to do.
 
 use crate::world::{Link, Perch, STANDING_ROOM, Way, World, launch, random_between};
 use eframe::egui::Pos2;
@@ -11,8 +11,8 @@ const HEIGHT: f32 = 67.0;
 const BEST_RUNNING_JUMP: f32 = 340.0;
 const BEST_STANDING_JUMP: f32 = 230.0;
 const TYPICAL_SPEED: f32 = 220.0;
-const CRAWLING_SPEED: f32 = 55.0;
-const CLIMBING_SPEED: f32 = 75.0;
+const CRAWLING_SPEED: f32 = 100.0;
+const CLIMBING_SPEED: f32 = 100.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Landing {
@@ -30,6 +30,14 @@ pub struct Condition {
     pub energy: f32,
     /// 0.0 is pure parkour, 1.0 is free running.
     pub style: f32,
+    /// The rope is a treat, so he waits a while before he uses it again.
+    pub wants_rope: bool,
+}
+
+/// A way to somewhere, and how boring it is: its price for each move in it.
+pub struct Route {
+    pub links: Vec<Link>,
+    pub boredom: f32,
 }
 
 /// Finds the cheapest way from one place to another. This is Dijkstra's algorithm:
@@ -39,7 +47,7 @@ pub fn find_route(
     (start, start_place): (usize, Pos2),
     (goal, goal_place): (usize, Pos2),
     condition: Condition,
-) -> Option<Vec<Link>> {
+) -> Option<Route> {
     let count = world.perches.len();
     let mut price = vec![f32::INFINITY; count];
     let mut arrived_by: Vec<Option<(usize, Link)>> = vec![None; count];
@@ -64,15 +72,16 @@ pub fn find_route(
     }
 
     // Follow the links back from the goal to the start.
-    let mut route = vec![];
+    let mut links = vec![];
     let mut here = goal;
     while here != start {
         let (before, link) = arrived_by[here]?;
-        route.push(link);
+        links.push(link);
         here = before;
     }
-    route.reverse();
-    Some(route)
+    links.reverse();
+    let boredom = price[goal] / (links.len() as f32 + 1.0);
+    Some(Route { links, boredom })
 }
 
 fn cheapest(price: &[f32], done: &[bool]) -> Option<usize> {
@@ -85,7 +94,7 @@ fn travel_price(world: &World, perch: usize, from: Pos2, to: Pos2, him: Conditio
     let distance = from.distance(to);
     if !world.perches[perch].is_top() {
         // A long climb wears him out, so he would rather mix it with other moves.
-        let weariness = (distance / 140.0).powi(2);
+        let weariness = (distance / 80.0).powi(2);
         return distance / CLIMBING_SPEED * (1.5 - 0.5 * him.energy) + weariness;
     }
     // Look at a few places on the way to see how much of it he has to crawl.
@@ -94,26 +103,23 @@ fn travel_price(world: &World, perch: usize, from: Pos2, to: Pos2, him: Conditio
         world.headroom(place) < STANDING_ROOM
     });
     let crawled = low_places.count() as f32 / 7.0;
-    distance * (crawled / CRAWLING_SPEED + (1.0 - crawled) / TYPICAL_SPEED)
+    let boredom = (distance / 400.0).powi(2);
+    distance * (crawled / CRAWLING_SPEED + (1.0 - crawled) / TYPICAL_SPEED) + boredom
 }
 
 fn move_price(link: &Link, him: Condition) -> f32 {
     let tired = 1.0 - him.energy;
-    let distance = link.leave.distance(link.arrive);
-    // Free running makes the spectacular ways more tempting.
-    let fun = 1.5 * him.style;
     let price = match link.way {
         Way::Jump => {
             let (velocity, flight_time) = launch(link.leave, link.arrive);
             let risk = 1.0 * (1.0 - margin(velocity.x, false, him.energy)).powi(2);
-            flight_time + 0.3 + risk + drop_price(link) * (1.0 + tired)
+            flight_time + 0.1 + risk + drop_price(link) * (1.0 + tired)
         }
-        Way::LetGo => 0.7 + drop_price(link) * (1.0 + tired),
-        Way::PullUp => 1.2 + 1.2 * tired,
-        Way::LowerDown => 1.1,
-        Way::Swing(_) => 2.2 - fun,
-        Way::Haul { .. } => 4.5 + distance / 150.0 - fun,
-        Way::Rappel { .. } => 2.5 + distance / 170.0,
+        Way::LetGo => 0.6 + drop_price(link) * (1.0 + tired),
+        Way::PullUp => 0.7 + 1.5 * tired,
+        Way::LowerDown => 1.0,
+        Way::Swing(_) if him.wants_rope => 1.0 + 3.0 * tired,
+        Way::Swing(_) => 30.0,
     };
     // The freer his style, the more a whim can win over the shortest way.
     price + random_between(0.0, 0.3 + 1.2 * him.style)
@@ -152,25 +158,25 @@ pub fn choose_landing(link: &Link, goal: &Perch, onward_x: f32, energy: f32) -> 
     let can_roll = sideways && room_ahead > 115.0;
     if drop > too_hard_for_legs && can_roll {
         Landing::Roll
-    } else if room_ahead < 55.0 || !goes_on {
+    } else if !goes_on {
         Landing::Stick
     } else {
         Landing::Soft
     }
 }
 
-/// A small target asks for a careful jump from a standstill, if he can manage it.
+/// Tired legs don't trust themselves with a run-up to a small target.
 pub fn jumps_from_standstill(link: &Link, goal: &Perch, energy: f32) -> bool {
     let speed = launch(link.leave, link.arrive).0.x;
-    goal.last.x - goal.first.x < blur(170.0) && margin(speed, true, energy) > 0.15
+    energy < 0.4 && goal.last.x - goal.first.x < blur(170.0) && margin(speed, true, energy) > 0.15
 }
 
-/// How likely he is to do something just because it is beautiful.
-pub fn chance_of_flair(him: Condition, margin: f32) -> f32 {
-    if him.energy < 0.5 || margin < 0.3 {
+/// How likely he is to turn a plain move into a trick.
+pub fn chance_of_trick(him: Condition, margin: f32) -> f32 {
+    if him.energy < 0.3 || margin < 0.1 {
         return 0.0;
     }
-    him.style * (0.35 + 0.15 * him.style)
+    him.style.sqrt() * (0.4 + 0.5 * him.energy)
 }
 
 /// Nobody judges the same drop exactly the same way twice.
@@ -218,9 +224,13 @@ mod tests {
     }
 
     #[test]
-    fn pure_parkour_has_no_flair() {
-        let him = |energy, style| Condition { energy, style };
-        assert_eq!(chance_of_flair(him(1.0, 0.0), 1.0), 0.0);
-        assert_eq!(chance_of_flair(him(0.3, 1.0), 1.0), 0.0);
+    fn pure_parkour_and_tired_legs_do_no_tricks() {
+        let him = |energy, style| Condition {
+            energy,
+            style,
+            wants_rope: false,
+        };
+        assert_eq!(chance_of_trick(him(1.0, 0.0), 1.0), 0.0);
+        assert_eq!(chance_of_trick(him(0.2, 1.0), 1.0), 0.0);
     }
 }

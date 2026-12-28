@@ -1,23 +1,24 @@
 //! Run himself: his body, and how it carries out the plans his mind makes.
 
-use crate::mind::{Gesture, Leap, Mind, Step};
+use crate::mind::{Gesture, Leap, Mind, Step, Trick, length_of};
 use crate::parkour::Landing;
 use crate::pose::{CLIMB_STRIDE, CRAWL_STRIDE, Pose, Skeleton, smooth as ease, stride_length};
 use crate::rope::{GRIP_HEIGHT, Swing};
 use crate::scarf::Scarf;
 use crate::world::{
     GRAVITY, HAND_HEIGHT, STANDING_ROOM, Surface, WALL_GAP, World, launch, random_between,
+    time_to_fall,
 };
 use eframe::egui::{Pos2, Vec2, pos2, vec2};
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
-const ACCELERATION: f32 = 750.0;
+const ACCELERATION: f32 = 1000.0;
 const BRAKING: f32 = 950.0;
-const ROLL_DISTANCE: f32 = 92.0;
-const CLIMB_SPEED: f32 = 80.0;
+const CLIMB_SPEED: f32 = 115.0;
 const CRAWL_SPEED: f32 = 60.0;
-const RAPPEL_SPEED: f32 = 190.0;
+/// How quickly he slows down while he slides under something.
+const SLIDING_FRICTION: f32 = 170.0;
 
 /// What his body is doing right now.
 #[derive(Clone, Copy)]
@@ -41,30 +42,22 @@ pub enum Action {
     Climb {
         to_y: f32,
     },
-    /// `from` is where he hung when he started to pull himself up.
     /// Pulling himself up, played backwards.
     LowerDown {
         to: usize,
         hang: Pos2,
         seconds: f32,
     },
-    Shoot {
-        hook: Pos2,
-        seconds: f32,
+    /// In the air, with the hook on its way.
+    FlyToRope {
+        swing: Swing,
+        leap: Leap,
     },
     Swing {
         swing: Swing,
         leap: Leap,
     },
-    Haul {
-        to: usize,
-        from: Pos2,
-        hang: Pos2,
-        seconds: f32,
-    },
-    Rappel {
-        leap: Leap,
-    },
+    /// `from` is where he hung when he started to pull himself up.
     PullUp {
         to: usize,
         from: Pos2,
@@ -75,7 +68,8 @@ pub enum Action {
         depth: f32,
         seconds: f32,
     },
-    Roll {
+    Trick {
+        trick: Trick,
         seconds: f32,
     },
     Act(Gesture, f32),
@@ -170,7 +164,7 @@ impl Run {
         }
         let in_the_air = matches!(
             self.action,
-            Action::Fly { .. } | Action::Swing { .. } | Action::Haul { .. } | Action::Rappel { .. }
+            Action::Fly { .. } | Action::FlyToRope { .. } | Action::Swing { .. }
         );
         if self.on_wall {
             self.wall_below = self.wall_bottom(world) - self.position.y;
@@ -197,7 +191,13 @@ impl Run {
     }
 
     pub fn skeleton(&self) -> Skeleton {
-        self.pose.skeleton(self.position, self.turn)
+        let twist = match self.action {
+            Action::Fly { leap, seconds } if leap.trick == Some(Trick::Twist) => {
+                (TAU * ease(self.action_time / seconds)).cos()
+            }
+            _ => 1.0,
+        };
+        self.pose.skeleton(self.position, self.turn * twist)
     }
 
     /// Continues the current action. Returns true when it is finished.
@@ -235,33 +235,25 @@ impl Run {
             Action::PullUp { to, from, seconds } => {
                 self.pull_up(world, to, from, self.action_time / seconds)
             }
-            Action::Shoot { seconds, .. } => self.action_time >= seconds,
+            Action::FlyToRope { swing, leap } => {
+                self.velocity.y += GRAVITY * dt;
+                self.position += self.velocity * dt;
+                let progress = self.action_time / swing.catch_time;
+                self.rope = Some(Rope {
+                    hook: swing.hook,
+                    flown: ((progress - 0.35) / 0.6).clamp(0.0, 1.0),
+                });
+                if progress >= 1.0 {
+                    self.rope_angle = swing.start_angle;
+                    self.start(Action::Swing { swing, leap });
+                }
+                false
+            }
             Action::Swing { swing, leap } => {
                 self.swing(swing, leap, dt);
                 false
             }
-            Action::Haul {
-                to,
-                from,
-                hang,
-                seconds,
-            } => {
-                let progress = ease(self.action_time / seconds);
-                self.position = from + (hang - from) * progress;
-                if progress >= 1.0 {
-                    self.grab(world, to, hang);
-                }
-                false
-            }
-            Action::Rappel { leap } => {
-                self.velocity.y = approach(self.velocity.y, RAPPEL_SPEED, 600.0 * dt);
-                self.position.y += self.velocity.y * dt;
-                if self.position.y >= leap.land.y {
-                    self.touch_down(world, leap);
-                }
-                false
-            }
-            Action::Roll { seconds } => {
+            Action::Trick { seconds, .. } => {
                 self.position.x += self.velocity.x * dt;
                 self.action_time >= seconds
             }
@@ -292,24 +284,33 @@ impl Run {
         }
     }
 
-    /// Looks at the next step of the plan and starts doing it.
+    /// Goes on with the plan, and makes a new one when it runs out.
     fn start_next_step(&mut self, world: &World) {
-        let Some(step) = self.plan.pop_front() else {
-            // Nothing left to do: make a new plan, after a moment's thought.
-            self.plan = self.mind.decide(world, self.perch, self.position).into();
-            let thinking = random_between(0.0, 0.25);
-            self.start(Action::Stand { seconds: thinking });
-            return;
-        };
+        for _ in 0..30 {
+            match self.plan.pop_front() {
+                Some(step) if self.begin(step, world) => return,
+                Some(_) => {}
+                None => self.plan = self.mind.decide(world, self.perch, self.position).into(),
+            }
+        }
+        // He can't think of anything to do, so he takes a moment.
+        self.start(Action::Stand { seconds: 0.3 });
+    }
 
+    /// Starts a step. Returns false when there is nothing to do for it.
+    fn begin(&mut self, step: Step, world: &World) -> bool {
         match step {
             Step::MoveTo { x, speed } => {
-                if (x - self.position.x).abs() > 3.0 {
-                    self.facing = (x - self.position.x).signum();
-                    self.start(Action::Move { x, speed });
+                if (x - self.position.x).abs() <= 3.0 {
+                    return false;
                 }
+                self.facing = (x - self.position.x).signum();
+                self.start(Action::Move { x, speed });
             }
-            Step::Face(direction) => self.facing = direction,
+            Step::Face(direction) => {
+                self.facing = direction;
+                return false;
+            }
             Step::Jump(leap) => {
                 // On a wall he only turns around when he lets go.
                 if !self.on_wall {
@@ -317,7 +318,7 @@ impl Run {
                 }
                 let seconds = if self.on_wall {
                     // He looks back over his shoulder before he lets go.
-                    0.6
+                    0.55 - 0.27 * self.mind.energy
                 } else if leap.standing {
                     0.42
                 } else {
@@ -328,7 +329,7 @@ impl Run {
             Step::ClimbTo(to_y) => self.start(Action::Climb { to_y }),
             Step::PullUp { to } => {
                 self.edge_y = world.perches[to].first.y;
-                let seconds = 1.4 - 0.6 * self.mind.energy;
+                let seconds = 1.3 - 0.75 * self.mind.energy;
                 self.start(Action::PullUp {
                     to,
                     from: self.position,
@@ -341,7 +342,7 @@ impl Run {
                 self.start(Action::LowerDown {
                     to,
                     hang,
-                    seconds: 1.0,
+                    seconds: 1.0 - 0.45 * self.mind.energy,
                 });
             }
             Step::LetGo(leap) => {
@@ -351,35 +352,16 @@ impl Run {
                 let seconds = (2.0 * (leap.land.y - self.position.y) / GRAVITY).sqrt();
                 self.start(Action::Fly { leap, seconds });
             }
-            Step::Shoot { hook } => {
-                self.rope = Some(Rope { hook, flown: 0.0 });
-                self.start(Action::Shoot {
-                    hook,
-                    seconds: 0.55,
-                });
-            }
             Step::Swing(swing, leap) => {
-                self.rope_angle = swing.start_angle;
-                self.start(Action::Swing { swing, leap });
+                self.facing = swing.direction();
+                self.velocity = swing.jump;
+                self.mind.spend(0.02);
+                self.start(Action::FlyToRope { swing, leap });
             }
-            Step::Haul { to, hang } => {
-                let from = self.position;
-                let seconds = 0.4 + from.distance(hang) / 330.0;
-                self.start(Action::Haul {
-                    to,
-                    from,
-                    hang,
-                    seconds,
-                });
-            }
-            Step::Rappel(leap) => {
-                self.on_wall = false;
-                self.velocity = Vec2::ZERO;
-                self.start(Action::Rappel { leap });
-            }
-            Step::Roll => self.start_roll(world),
+            Step::Trick(trick) => return self.start_trick(world, trick),
             Step::Act(gesture, seconds) => self.start(Action::Act(gesture, seconds)),
         }
+        true
     }
 
     fn start(&mut self, action: Action) {
@@ -403,8 +385,11 @@ impl Run {
             // The fastest speed he can still stop from in time.
             speed.min((2.0 * 0.7 * BRAKING * distance.max(0.0)).sqrt())
         };
+        let slides = self.low > 0.4 && forward_speed > CRAWL_SPEED;
         let change = if wanted > forward_speed {
             ACCELERATION
+        } else if slides && distance > 30.0 {
+            SLIDING_FRICTION
         } else {
             BRAKING
         };
@@ -413,19 +398,24 @@ impl Run {
 
         // Before a running jump he has to start winding up a little early.
         let early = if runs_through {
-            forward_speed * self.wind_up_time()
+            match self.plan.front() {
+                Some(Step::Jump(_)) => forward_speed * self.wind_up_time(),
+                _ => 1.5,
+            }
         } else {
             1.5
         };
         distance <= early.max(1.5)
     }
 
-    /// He only brakes when the next step isn't a jump or a roll in the same direction.
+    /// He only brakes when the next step doesn't go on in the same direction.
     fn keeps_speed_at(&self, x: f32) -> bool {
         match self.plan.front() {
             Some(Step::Jump(leap)) if leap.standing => false,
             Some(Step::Jump(leap)) => (leap.land.x - x) * self.facing > 0.0,
-            Some(Step::Roll) => true,
+            Some(Step::MoveTo { x: next, .. }) => (next - x) * self.facing > 0.0,
+            Some(Step::Swing(swing, _)) => swing.direction() == self.facing,
+            Some(Step::Trick(_)) => true,
             _ => false,
         }
     }
@@ -433,9 +423,9 @@ impl Run {
     /// A standing jump needs a deep crouch, a running jump only a quick dip.
     fn wind_up_time(&self) -> f32 {
         if self.velocity.x.abs() > 100.0 {
-            0.1
+            0.08
         } else {
-            0.3
+            0.22
         }
     }
 
@@ -454,11 +444,11 @@ impl Run {
         self.grabs_next = !world.perches[leap.to].is_top();
         let (velocity, mut seconds) = launch(self.position, leap.land);
         self.velocity = velocity;
-        let on_the_spot = leap.to == self.perch;
+        let on_the_spot = leap.to == self.perch && (leap.land.x - self.position.x).abs() < 20.0;
         if on_the_spot {
-            // Vary the height, go higher for a flip, but don't hit a ceiling.
-            let wanted = if leap.flip {
-                42.0
+            // Vary the height, go higher for a trick, but don't hit a ceiling.
+            let wanted = if leap.trick.is_some() {
+                44.0
             } else {
                 random_between(6.0, 24.0)
             };
@@ -466,9 +456,11 @@ impl Run {
             let height = room.clamp(2.0, wanted);
             self.velocity = vec2(0.0, -(2.0 * GRAVITY * height).sqrt());
             seconds = -2.0 * self.velocity.y / GRAVITY;
-            if height < 36.0 {
-                leap.flip = false;
-            }
+        }
+        // Too little time or too low a ceiling turns a trick into a plain jump.
+        let has_room = leap.to != self.perch || world.headroom(leap.land) > 100.0;
+        if seconds < 0.36 || !has_room {
+            leap.trick = None;
         }
         self.mind.spend(0.02);
         self.start(Action::Fly { leap, seconds });
@@ -509,28 +501,22 @@ impl Run {
         if (self.rope_angle - swing.release_angle) * swing.direction() >= 0.0 {
             self.mind.spend(0.02);
             self.grabs_next = false;
-            self.start(Action::Fly { leap, seconds: 0.6 });
+            let depth = leap.land.y - self.position.y;
+            let seconds = time_to_fall(depth, self.velocity.y);
+            self.start(Action::Fly { leap, seconds });
         }
     }
 
-    /// The hook flies out while he aims, and comes back when he is done with it.
+    /// The hook comes back when he is done with it.
     fn update_rope(&mut self, dt: f32) {
-        let in_use = matches!(
-            self.action,
-            Action::Shoot { .. }
-                | Action::Swing { .. }
-                | Action::Haul { .. }
-                | Action::Rappel { .. }
-        );
-        let Some(rope) = &mut self.rope else {
-            return;
-        };
-        let aiming = matches!(self.action, Action::Shoot { .. }) && self.action_time < 0.25;
-        if !aiming {
-            rope.flown = approach(rope.flown, if in_use { 1.0 } else { 0.0 }, 5.0 * dt);
-        }
-        if !in_use && rope.flown <= 0.0 {
-            self.rope = None;
+        let in_use = matches!(self.action, Action::FlyToRope { .. } | Action::Swing { .. });
+        if let Some(rope) = &mut self.rope
+            && !in_use
+        {
+            rope.flown -= 5.0 * dt;
+            if rope.flown <= 0.0 {
+                self.rope = None;
+            }
         }
     }
 
@@ -560,7 +546,8 @@ impl Run {
             return false;
         }
         self.on_wall = false;
-        self.velocity = Vec2::ZERO;
+        // Strong arms throw him over the edge, straight into his next steps.
+        self.velocity = vec2(self.facing * 130.0 * self.mind.energy, 0.0);
         self.position.y = world.perches[to].first.y;
         self.arrive_on(to);
         self.mind.spend(0.02);
@@ -583,15 +570,15 @@ impl Run {
     }
 
     fn land(&mut self, world: &World, landing: Landing, impact: f32) {
-        if landing == Landing::Roll && self.has_room_to_roll(world) {
-            return self.start_roll(world);
+        if landing == Landing::Roll && self.start_trick(world, Trick::Roll) {
+            return;
         }
         let depth = (impact / 620.0).clamp(0.2, 1.0);
         let seconds = if landing == Landing::Stick {
             self.velocity.x *= 0.15;
-            0.3 + 0.25 * depth
+            0.12 + 0.4 * depth * (1.2 - self.mind.energy)
         } else {
-            0.12 + 0.25 * depth
+            0.05 + 0.2 * depth
         };
         self.start(Action::Land {
             landing,
@@ -600,30 +587,25 @@ impl Run {
         });
     }
 
-    fn has_room_to_roll(&self, world: &World) -> bool {
+    /// Starts a trick on the ground, if there is room for it.
+    fn start_trick(&mut self, world: &World, trick: Trick) -> bool {
         let ground = &world.perches[self.perch];
-        let end = self.position.x + self.facing * (ROLL_DISTANCE + 10.0);
+        let end = self.position.x + self.facing * (length_of(trick) + 8.0);
         let on_ground = end > ground.first.x && end < ground.last.x;
-        on_ground && world.headroom(pos2(end, ground.first.y)) > STANDING_ROOM
-    }
-
-    fn start_roll(&mut self, world: &World) {
-        if !self.has_room_to_roll(world) {
-            // No room this way. Turn round if he is still, or let it go.
-            if self.velocity.x.abs() > 20.0 {
-                return;
-            }
-            self.facing = -self.facing;
-            if !self.has_room_to_roll(world) {
-                return;
-            }
+        let room = world
+            .headroom(pos2(end, ground.first.y))
+            .min(world.headroom(self.position));
+        if !on_ground || room < STANDING_ROOM + 8.0 {
+            return false;
         }
-        let speed = self.velocity.x.abs().clamp(140.0, 200.0);
+        let speed = self.velocity.x.abs().clamp(170.0, 235.0);
         self.velocity.x = self.facing * speed;
-        self.mind.spend(0.015);
-        self.start(Action::Roll {
-            seconds: ROLL_DISTANCE / speed,
+        self.mind.spend(0.006);
+        self.start(Action::Trick {
+            trick,
+            seconds: length_of(trick) / speed,
         });
+        true
     }
 
     fn stay_on_top(&mut self, world: &World) {
@@ -668,7 +650,7 @@ impl Run {
 
         // In the air his whole body has to turn, which takes a little longer.
         let in_the_air = matches!(self.action, Action::Fly { .. });
-        let turning_speed = if in_the_air { 6.5 } else { 11.0 };
+        let turning_speed = if in_the_air { 7.5 } else { 13.0 };
         self.turn = approach(self.turn, self.facing, turning_speed * dt);
 
         let on_foot = matches!(self.action, Action::Move { .. } | Action::Stand { .. });
@@ -714,7 +696,7 @@ mod tests {
     fn a_long_life_is_varied_and_stays_in_the_world() {
         fastrand::seed(7);
         let world = World::busy_screen(vec2(3024.0, 1770.0));
-        let mut run = Run::new(&world, 0.3);
+        let mut run = Run::new(&world, 0.7);
         let mut visited = vec![false; world.perches.len()];
         let (mut moving, mut climbing, mut resting, mut frames) = (0, 0, 0, 0);
 

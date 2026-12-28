@@ -5,8 +5,9 @@ A native Rust desktop character called Run. macOS first, Windows later.
 - Run must feel alive: no fixed loops. Feelings in `mind.rs` choose what he does,
   and poses are worked out in code in `pose.rs`. No sprites or Blender.
 - Run always travels to a destination and has fun along the way.
-- Plain moves by default. `parkour.rs` picks a special move only when the situation
-  asks for it, and `--style` decides how much he shows off.
+- Flow first: one move leads straight into the next, and he only stops when he is
+  tired. `parkour.rs` looks for ways with a lot to do. `--style` decides how many
+  tricks he adds. The rope is a rare treat, and only ever fired in mid-air.
 - The mind only makes plans. The body in `run.rs` carries them out.
 - Keep the code easy to read for people new to Rust. Prefer plain, simple Rust with
   clear names and short comments. Avoid macros, clever generics and `unsafe`.
