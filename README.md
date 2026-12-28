@@ -1,6 +1,6 @@
 # Rustless
 
-**Your screen was never just a screen. It was always parkour.**
+**He's late. We don't know what for.**
 
 ![Run running, climbing, leaping and flipping from flag to flag across a made-up screen](media/run.gif)
 
