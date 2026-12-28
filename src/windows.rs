@@ -1,5 +1,5 @@
-//! Asks the system where the open windows are. Only their places and sizes: never what
-//! is in them, what they are called, or a picture of the screen.
+//! Asks the system where the open windows and the Dock are. Only their places and sizes:
+//! never what is in them, what they are called, or a picture of the screen.
 
 use eframe::egui::Rect;
 
@@ -53,8 +53,42 @@ pub fn find_windows() -> Vec<Rect> {
     windows
 }
 
-/// Windows and Linux come later. Until then he makes up all of his ledges there.
+/// Windows and Linux come later. Until then he only finds the ground there.
 #[cfg(not(target_os = "macos"))]
 pub fn find_windows() -> Vec<Rect> {
     vec![]
 }
+
+/// How high the Dock is, in points: 0.0 when it is hidden or at the side.
+#[cfg(target_os = "macos")]
+pub fn dock_height() -> f32 {
+    let marker = objc2::MainThreadMarker::new();
+    let Some(screen) = marker.and_then(objc2_app_kit::NSScreen::mainScreen) else {
+        return 0.0;
+    };
+    // macOS measures from the bottom of the screen here.
+    let height = screen.visibleFrame().origin.y - screen.frame().origin.y;
+    if height > 20.0 { height as f32 } else { 0.0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn dock_height() -> f32 {
+    0.0
+}
+
+/// Lets Run's layer follow you to other desktops and to apps that fill the screen.
+#[cfg(target_os = "macos")]
+pub fn go_everywhere() {
+    use objc2_app_kit::{NSApplication, NSWindowCollectionBehavior as Behavior};
+    let Some(marker) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    for window in NSApplication::sharedApplication(marker).windows().iter() {
+        window.setCollectionBehavior(
+            Behavior::CanJoinAllSpaces | Behavior::FullScreenAuxiliary | Behavior::Stationary,
+        );
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn go_everywhere() {}

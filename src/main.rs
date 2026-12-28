@@ -49,7 +49,9 @@ struct App {
     top_bar: TopBar,
     options: Options,
     /// The windows that the world was made from, in Run's own units.
-    windows: Vec<egui::Rect>,
+    windows: Option<Vec<egui::Rect>>,
+    /// How high the Dock was at that moment.
+    dock_height: f32,
     world: World,
     run: Run,
     is_out: bool,
@@ -67,13 +69,27 @@ impl App {
         Self {
             top_bar,
             options,
-            windows: vec![],
+            windows: None,
+            dock_height: 0.0,
             world,
             run,
             is_out: false,
             last_look: Instant::now(),
             lived_until: Instant::now(),
             waiting_time: 0.0,
+        }
+    }
+
+    /// Makes the layer as big as the whole screen, with the top bar and the Dock.
+    fn cover_screen(&mut self, ctx: &egui::Context) {
+        let screen = ctx.input(|input| input.viewport().monitor_size);
+        if let Some(screen) = screen
+            && (screen - ctx.content_rect().size()).length() > 1.0
+        {
+            windows::go_everywhere();
+            let corner = egui::ViewportCommand::OuterPosition(egui::Pos2::ZERO);
+            ctx.send_viewport_cmd(corner);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(screen));
         }
     }
 
@@ -93,21 +109,21 @@ impl App {
             return;
         }
 
-        // Windows are measured from the corner of the screen, but he starts to count at
-        // the corner of his layer, which is below the top bar.
+        // Windows are measured from the corner of the screen, and Run from his layer's.
         let corner = ctx.input(|input| input.viewport().inner_rect);
         let corner = corner.unwrap_or(layer).min.to_vec2();
         let found = windows::find_windows().into_iter();
         let windows: Vec<_> = found
             .map(|window| window.translate(-corner) / draw::SCALE)
             .collect();
-        let first_time = self.world.real_boxes == 0;
-        let same_size = size == self.world.size;
-        if first_time || !same_size || windows != self.windows {
-            let before = (same_size && !first_time).then_some(&self.world);
-            self.world = desktop::world_from(&windows, size, before);
+        let windows = Some(windows);
+        let dock_height = windows::dock_height() / draw::SCALE;
+        if size != self.world.size || windows != self.windows || dock_height != self.dock_height {
+            let found = windows.as_deref().unwrap_or_default();
+            self.world = desktop::world_from(found, dock_height, size);
             self.run = self.run.moved_to(&self.world);
             self.windows = windows;
+            self.dock_height = dock_height;
         }
     }
 
@@ -144,6 +160,7 @@ impl eframe::App for App {
         }
 
         if !self.is_out || self.last_look.elapsed() > TIME_BETWEEN_LOOKS {
+            self.cover_screen(ui.ctx());
             self.look_around(ui.ctx());
             self.is_out = true;
         }
@@ -186,7 +203,6 @@ fn main() -> eframe::Result {
     let start_size = egui::vec2(960.0, 600.0);
     let layer = egui::ViewportBuilder::default()
         .with_inner_size(start_size)
-        .with_maximized(true)
         .with_decorations(false)
         .with_has_shadow(false)
         .with_transparent(true)

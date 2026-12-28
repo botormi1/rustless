@@ -73,12 +73,12 @@ impl Brush<'_> {
 
 /// Everything that isn't drawn stays see-through, so the desktop shows behind it.
 pub fn scene(painter: &Painter, world: &World, run: &Run) {
-    // The edges of real windows can be seen already. Only draw what he made up.
-    for area in &world.boxes[world.real_boxes..] {
-        let outline = Stroke::new(1.0, LINE);
-        painter.rect_stroke(*area * SCALE, 2.0, outline, StrokeKind::Inside);
-    }
-    if world.real_boxes == 0 {
+    // Real windows can be seen already. Only the practice course has to be drawn.
+    if world.is_practice {
+        for area in &world.boxes {
+            let outline = Stroke::new(1.0, LINE);
+            painter.rect_stroke(*area * SCALE, 2.0, outline, StrokeKind::Inside);
+        }
         for post in &world.posts {
             let ends = [pos2(post.x, 0.0) * SCALE, pos2(post.x, post.bottom) * SCALE];
             painter.line_segment(ends, Stroke::new(1.0, LINE));

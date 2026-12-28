@@ -13,6 +13,7 @@ const BEST_STANDING_JUMP: f32 = 230.0;
 const TYPICAL_SPEED: f32 = 220.0;
 const CRAWLING_SPEED: f32 = 100.0;
 const CLIMBING_SPEED: f32 = 100.0;
+const SLIDING_SPEED: f32 = 280.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Landing {
@@ -35,8 +36,13 @@ pub struct Condition {
     pub energy: f32,
     /// 0.0 is pure parkour, 1.0 is free running.
     pub style: f32,
-    /// The rope is a treat, so he waits a while before he uses it again.
-    pub wants_rope: bool,
+    /// How special the rope is right now. It drops to 0.0 when he uses it, and is back at
+    /// 1.0 after a long while.
+    pub rope_is_special: f32,
+    /// Where his last hook was, because the same swing again would be dull.
+    pub last_hook: Pos2,
+    /// 1.0 when one trick has followed the other, 0.0 when nothing has happened lately.
+    pub flow: f32,
     /// Grows from 0.0 to 1.0 while he does no tricks, until he can't resist.
     pub itch: f32,
     /// How many times in a row he has just pulled himself up.
@@ -117,8 +123,8 @@ pub fn find_route(
     }
     links.reverse();
     let mut boredom = price[goal] / (links.len() as f32 + 1.0);
-    if condition.wants_rope && has_swung[goal] {
-        boredom -= 0.25; // A good swing makes a whole route more fun.
+    if start == goal {
+        boredom = travel_price(world, goal, start_place, goal_place, condition);
     }
     Some(Route { links, boredom })
 }
@@ -132,8 +138,12 @@ fn cheapest(price: &[f32], done: &[bool]) -> Option<usize> {
 fn travel_price(world: &World, perch: usize, from: Pos2, to: Pos2, him: Condition) -> f32 {
     let distance = from.distance(to);
     if !world.perches[perch].is_top() {
-        // A long climb wears him out, so he would rather mix it with other moves.
-        let weariness = (distance / 80.0).powi(2);
+        if to.y > from.y {
+            return distance / SLIDING_SPEED;
+        }
+        // A long climb wears him out, so he would rather mix it with other moves. But a
+        // big window has nothing else to offer, so there is a limit to his complaints.
+        let weariness = (distance / 80.0).powi(2).min(8.0);
         return distance / CLIMBING_SPEED * (1.5 - 0.5 * him.energy) + weariness;
     }
     // Look at a few places on the way to see how much of it he has to crawl.
@@ -163,14 +173,23 @@ fn move_price(link: &Link, him: Condition) -> f32 {
         Way::LetGo => 0.6 + drop_price(link) * (1.0 + tired),
         Way::PullUp => 1.4 + 1.5 * tired,
         Way::LowerDown => 1.0,
-        Way::Swing(_) if him.wants_rope => {
-            // The rope is for flying across a wide gap, and never for getting up.
+        // Hands and feet come first. The rope has to earn its moment: a wide gap with
+        // only a long way around it, or the high point of a combo. It is never due.
+        Way::Swing(swing) => {
             let across = (link.arrive.x - link.leave.x).abs();
             let small_gap = (1.0 - across / WIDE_GAP).max(0.0);
             let climbs = link.arrive.y < link.leave.y;
-            2.0 * tired + 2.5 * small_gap + if climbs { 30.0 } else { 0.0 }
+            let same_again = swing.hook.distance(him.last_hook) < 300.0;
+            let dull = climbs || same_again;
+            14.0 - 10.0 * him.flow
+                + 20.0 * (1.0 - him.rope_is_special)
+                + 3.0 * tired
+                + 15.0 * small_gap
+                + if dull { 20.0 } else { 0.0 }
         }
-        Way::Swing(_) => 30.0,
+        // Climbing a rope is slow and hard, so only when nothing else goes up there.
+        Way::ClimbRope => 30.0 + 60.0 * (1.0 - him.rope_is_special),
+        Way::SlideDownRope => 20.0,
     };
     // The freer his style, the more a whim can win over the shortest way.
     price + random_between(0.0, 0.3 + 1.2 * him.style)
@@ -250,6 +269,8 @@ mod tests {
             first: pos2(0.0, drop),
             last: pos2(300.0 + room, drop),
             on_box: Some(1),
+            wall_end: drop,
+            is_bar: false,
         };
         let link = Link {
             to: 1,
@@ -280,7 +301,9 @@ mod tests {
         let him = |energy, style| Condition {
             energy,
             style,
-            wants_rope: false,
+            rope_is_special: 1.0,
+            last_hook: Pos2::ZERO,
+            flow: 0.0,
             itch: 0.0,
             pull_ups: 0,
         };

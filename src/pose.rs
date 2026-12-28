@@ -8,7 +8,7 @@ use crate::mind::{Gesture, Trick};
 use crate::parkour::Landing;
 use crate::recorded;
 use crate::rope::GRIP_HEIGHT;
-use crate::run::{Action, Run};
+use crate::run::{Action, Run, TIME_TO_THROW};
 use crate::world::WALL_GAP;
 use eframe::egui::{Pos2, Vec2, pos2, vec2};
 use std::f32::consts::{PI, TAU};
@@ -82,6 +82,12 @@ impl Pose {
             }
             Action::FlyToRope { swing, .. } => shooting(run, swing.hook, time / swing.catch_time),
             Action::Swing { .. } => swinging(run),
+            Action::ThrowRope { hang, .. } => Pose {
+                hip: standing().hip,
+                near_foot: standing().near_foot,
+                far_foot: standing().far_foot,
+                ..shooting(run, hang, (time / TIME_TO_THROW).min(1.0))
+            },
             Action::Climb { .. } => climbing(run.stride, run.wall_below),
             Action::PullUp { from, seconds, .. } => {
                 over_an_edge(run, from, struggle(time / seconds, run.mind.energy))

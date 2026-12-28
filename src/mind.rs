@@ -38,6 +38,13 @@ pub enum Step {
     LetGo(Leap),
     /// Jump, catch a rope in mid-air, swing, and let go.
     Swing(Swing, Leap),
+    /// Throw the hook over an edge, and climb up to hang from it.
+    ClimbRope {
+        to: usize,
+        hang: Pos2,
+    },
+    /// Hook the rope to the edge he hangs from.
+    HoldRope,
     /// A trick that travels over the ground: a roll, a cartwheel or a handspring.
     Trick(Trick),
     /// Touch the flag in passing. The next one is already waiting.
@@ -146,12 +153,17 @@ pub struct Mind {
     pub style: f32,
     /// He never does the same trick twice in a row.
     last_trick: Trick,
-    /// He doesn't think of the rope again before this moment.
-    next_swing: f32,
+    /// When and where he last used the rope.
+    last_rope: f32,
+    last_hook: Pos2,
+    /// Rises with every trick and fades in seconds.
+    flow: f32,
     /// When he last did a trick or a swing.
     last_fun: f32,
     pull_ups: u32,
     last_wave: f32,
+    /// True after a pause for fun, so that he moves again before the next one.
+    has_paused: bool,
     /// Where his thoughts are. The flag stays behind until he has touched it.
     pub destination: Destination,
     pub flag: Pos2,
@@ -170,10 +182,13 @@ impl Mind {
             breathless: 0.0,
             style,
             last_trick: Trick::Roll,
-            next_swing: 20.0,
+            last_rope: -60.0,
+            last_hook: Pos2::ZERO,
+            flow: 0.0,
             last_fun: 0.0,
             pull_ups: 0,
             last_wave: -60.0,
+            has_paused: false,
             destination: Destination {
                 perch: here,
                 place: position,
@@ -196,6 +211,7 @@ impl Mind {
 
         self.energy = drift(self.energy, recovery - 0.016 * effort);
         self.restlessness = drift(self.restlessness, 0.03 - 0.12 * effort);
+        self.flow = drift(self.flow, -0.07);
         self.breathless = drift(self.breathless, 0.18 * effort - 0.07);
     }
 
@@ -212,7 +228,9 @@ impl Mind {
         Condition {
             energy: self.energy,
             style: self.style,
-            wants_rope: self.clock > self.next_swing,
+            rope_is_special: ((self.clock - self.last_rope) / 120.0).min(1.0),
+            last_hook: self.last_hook,
+            flow: self.flow,
             itch: ((self.clock - self.last_fun - 3.0) / 6.0).clamp(0.0, 1.0),
             pull_ups: self.pull_ups,
         }
@@ -237,6 +255,13 @@ impl Mind {
             self.last_wave = self.clock;
             return vec![Step::Act(Gesture::Wave, 2.3)];
         }
+        // Where there is little to climb, he passes the time in his own way.
+        let sparse = world.destinations.len() < 4;
+        if sparse && has_room && !self.has_paused && fastrand::f32() < 0.6 {
+            self.has_paused = true;
+            return vec![self.pass_the_time()];
+        }
+        self.has_paused = false;
         self.travel(world, here, position, has_room)
     }
 
@@ -249,23 +274,41 @@ impl Mind {
             let top = &world.perches[perch];
             let x = random_between(top.first.x + 8.0, top.last.x - 8.0);
             let place = pos2(x, top.first.y);
-            if perch != here && world.headroom(place) > STANDING_ROOM {
+            let is_away = perch != here || (x - position.x).abs() > 500.0;
+            if is_away && world.headroom(place) > STANDING_ROOM {
                 let appeal = away_for * random_between(0.3, 1.0);
                 ideas.push((appeal, Destination { perch, place }));
             }
         }
         ideas.sort_by(|a, b| b.0.total_cmp(&a.0));
 
+        // Only the first few count. If he looked at them all, he would stay in one corner.
+        let few = (ideas.len() / 3).clamp(3, 10);
+        // Places that need a climb up the rope have to wait until that is special again.
+        let climbs_rope = self.condition().rope_is_special >= 1.0 && fastrand::f32() < 0.2;
+        let mut looked_at = 0;
         let mut least_boredom = f32::INFINITY;
-        for (_, idea) in ideas.into_iter().take(10) {
+        for (_, idea) in ideas {
             let goal = (idea.perch, idea.place);
             let route = parkour::find_route(world, (here, position), goal, self.condition());
-            if let Some(route) = route
-                && route.boredom < least_boredom
-            {
-                least_boredom = route.boredom;
+            let Some(route) = route else {
+                continue;
+            };
+            let needs_rope = route.links.iter().any(|l| matches!(l.way, Way::ClimbRope));
+            if needs_rope && !climbs_rope {
+                continue;
+            }
+            // The longer he has been away from a place, the more he is willing to do.
+            let away_for = self.clock - self.last_visit[idea.perch];
+            let boredom = route.boredom - away_for / 60.0;
+            if boredom < least_boredom {
+                least_boredom = boredom;
                 self.destination = idea;
                 self.route = route.links.into();
+            }
+            looked_at += 1;
+            if looked_at == few {
+                break;
             }
         }
     }
@@ -352,6 +395,7 @@ impl Mind {
         let choices: Vec<Trick> = tricks.iter().copied().filter(new).collect();
         self.last_trick = fastrand::choice(choices)?;
         self.last_fun = self.clock;
+        self.flow = (self.flow + 0.35).min(1.0);
         self.pull_ups = 0;
         Some(self.last_trick)
     }
@@ -409,12 +453,37 @@ impl Mind {
                     hang: link.arrive,
                 });
             }
+            Way::ClimbRope => {
+                self.last_rope = self.clock;
+                if let Surface::Wall(facing) = goal.surface {
+                    plan.push(Step::Face(facing));
+                }
+                plan.push(Step::ClimbRope {
+                    to: link.to,
+                    hang: link.arrive,
+                });
+            }
+            Way::SlideDownRope => {
+                plan.push(Step::HoldRope);
+                plan.push(Step::ClimbTo(link.arrive.y - 25.0));
+                plan.push(Step::LetGo(leap));
+            }
             Way::Swing(swing) => {
-                self.next_swing = self.clock + random_between(12.0, 40.0);
+                self.last_rope = self.clock;
+                self.last_hook = swing.hook;
                 self.last_fun = self.clock;
                 leap.trick = self.pick_trick(&TRICKS_IN_THE_AIR, 1.0);
                 plan.push(Step::Swing(swing, leap));
             }
+        }
+    }
+
+    fn pass_the_time(&self) -> Step {
+        match fastrand::u32(0..6) {
+            0 => Step::Act(Gesture::Wave, 2.3),
+            1 => Step::Act(Gesture::Laugh, random_between(3.0, 4.6)),
+            2 => Step::Act(Gesture::Sit, random_between(3.0, 6.0)),
+            _ => self.excuse_to_stop(),
         }
     }
 

@@ -7,7 +7,11 @@ A native Rust desktop character called Run. macOS first, Windows later.
 - Run always travels to a destination and has fun along the way.
 - Flow first: one move leads straight into the next, and he only stops when he is
   tired. `parkour.rs` looks for ways with a lot to do. `--style` decides how many
-  tricks he adds. The rope is a rare treat, and only ever fired in mid-air.
+  tricks he adds. The rope has to earn its moment: a wide gap with
+  only a long way around, or the high point of a combo. It is never due. Climbing up a
+  rope is the last resort, for places that nothing else can reach.
+- On a real screen nothing is made up. The rules are in the README: ground, bars, poles,
+  rooms, and hidden edges don't exist.
 - The mind only makes plans. The body in `run.rs` carries them out.
 - Keep the code easy to read for people new to Rust. Prefer plain, simple Rust with
   clear names and short comments. Avoid macros, clever generics and `unsafe`.

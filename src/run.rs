@@ -18,6 +18,8 @@ use std::f32::consts::TAU;
 const ACCELERATION: f32 = 1000.0;
 const BRAKING: f32 = 950.0;
 const CLIMB_SPEED: f32 = 115.0;
+pub const TIME_TO_THROW: f32 = 0.6;
+const SLIDE_DOWN_SPEED: f32 = 330.0;
 const CRAWL_SPEED: f32 = 60.0;
 /// How quickly he slows down while he slides under something.
 const SLIDING_FRICTION: f32 = 170.0;
@@ -58,6 +60,11 @@ pub enum Action {
     Swing {
         swing: Swing,
         leap: Leap,
+    },
+    /// On the ground, with the hook on its way to an edge above him.
+    ThrowRope {
+        to: usize,
+        hang: Pos2,
     },
     /// `from` is where he hung when he started to pull himself up.
     PullUp {
@@ -198,7 +205,7 @@ impl Run {
             Action::Fly { .. } | Action::FlyToRope { .. } | Action::Swing { .. }
         );
         if self.on_wall {
-            self.wall_below = self.wall_bottom(world) - self.position.y;
+            self.wall_below = world.perches[self.perch].wall_end - self.position.y;
         } else if !in_the_air {
             self.stay_on_top(world);
         }
@@ -260,6 +267,14 @@ impl Run {
                 }
                 false
             }
+            Action::Climb { to_y } if self.slides_down(to_y) => {
+                // Hands and feet loosely around the edge, like on a fireman's pole.
+                let left = to_y - self.position.y;
+                let faster = self.velocity.y + 600.0 * dt;
+                self.velocity.y = faster.min(SLIDE_DOWN_SPEED).min((1200.0 * left).sqrt());
+                self.position.y = (self.position.y + self.velocity.y * dt).min(to_y);
+                false
+            }
             Action::Climb { to_y } => {
                 // Every pull is a surge, and between pulls he slows down.
                 let surge = 1.0 + 0.6 * (self.stride * 2.0 * TAU).sin();
@@ -291,6 +306,19 @@ impl Run {
                 }
                 false
             }
+            Action::ThrowRope { to, hang } => {
+                self.velocity.x = approach(self.velocity.x, 0.0, BRAKING * dt);
+                let progress = self.action_time / TIME_TO_THROW;
+                self.rope = Some(Rope {
+                    hook: self.hook_above(hang),
+                    flown: ((progress - 0.35) / 0.5).clamp(0.0, 1.0),
+                });
+                if progress >= 1.0 {
+                    self.grab(world, to, pos2(hang.x, self.position.y));
+                    self.start(Action::Climb { to_y: hang.y });
+                }
+                false
+            }
             Action::Swing { swing, leap } => {
                 self.swing(swing, leap, dt);
                 false
@@ -306,7 +334,7 @@ impl Run {
                 if progress >= 1.0 {
                     self.perch = to;
                     self.on_wall = true;
-                    self.wall_below = self.wall_bottom(world) - self.position.y;
+                    self.wall_below = world.perches[self.perch].wall_end - self.position.y;
                 }
                 progress >= 1.0
             }
@@ -400,6 +428,15 @@ impl Run {
                 self.velocity = swing.jump;
                 self.mind.spend(0.02);
                 self.start(Action::FlyToRope { swing, leap });
+            }
+            Step::ClimbRope { to, hang } => {
+                self.position.x = hang.x;
+                self.start(Action::ThrowRope { to, hang });
+            }
+            Step::HoldRope => {
+                let hook = self.hook_above(self.position);
+                self.rope = Some(Rope { hook, flown: 1.0 });
+                return false;
             }
             Step::Trick(trick) => return self.start_trick(world, trick),
             Step::TakeFlag => {
@@ -523,6 +560,7 @@ impl Run {
             self.land(world, leap.landing, impact);
         } else {
             self.grab(world, leap.to, leap.land);
+            self.start_next_step(world);
         }
     }
 
@@ -531,11 +569,10 @@ impl Run {
         self.position = place;
         self.velocity = Vec2::ZERO;
         self.on_wall = true;
-        self.wall_below = self.wall_bottom(world) - self.position.y;
+        self.wall_below = world.perches[wall].wall_end - self.position.y;
         // Both hands are high at this moment of a climb, just like when he catches hold.
         self.stride = 0.35;
         self.arrive_on(wall);
-        self.start_next_step(world);
     }
 
     fn arrive_on(&mut self, perch: usize) {
@@ -560,7 +597,13 @@ impl Run {
 
     /// The hook comes back when he is done with it.
     fn update_rope(&mut self, dt: f32) {
-        let in_use = matches!(self.action, Action::FlyToRope { .. } | Action::Swing { .. });
+        let in_use = matches!(
+            self.action,
+            Action::FlyToRope { .. }
+                | Action::Swing { .. }
+                | Action::ThrowRope { .. }
+                | Action::Climb { .. }
+        );
         if let Some(rope) = &mut self.rope
             && !in_use
         {
@@ -612,6 +655,17 @@ impl Run {
         self.gaze += (wanted - self.gaze) * fade(9.0, dt);
     }
 
+    /// The spot on the edge that he holds when he hangs with his feet here.
+    fn hook_above(&self, hang: Pos2) -> Pos2 {
+        hang + vec2(self.facing * (WALL_GAP - 2.0), -HAND_HEIGHT)
+    }
+
+    /// Climbing down is for short ways. A longer way down is much more fun as a slide.
+    fn slides_down(&self, to_y: f32) -> bool {
+        let left = to_y - self.position.y;
+        left > 60.0 || (left > 1.0 && self.velocity.y > CLIMB_SPEED)
+    }
+
     /// Heaves himself up first, and then forward over the edge. Returns true when
     /// he stands on top.
     fn pull_up(&mut self, world: &World, to: usize, from: Pos2, progress: f32) -> bool {
@@ -627,13 +681,6 @@ impl Run {
         self.arrive_on(to);
         self.mind.spend(0.02);
         true
-    }
-
-    /// Where the wall in front of him ends. The sides of the screen go all the way.
-    fn wall_bottom(&self, world: &World) -> f32 {
-        let hands = self.position + vec2(self.facing * (WALL_GAP + 3.0), 6.0 - HAND_HEIGHT);
-        let wall = world.boxes.iter().find(|b| b.contains(hands));
-        wall.map_or(world.size.y, |b| b.bottom())
     }
 
     /// Between hanging from an edge (0.0) and standing on top (1.0): first up, and
@@ -738,7 +785,10 @@ impl Run {
         self.sway += (wanted_sway - self.sway) * fade(10.0, dt);
 
         let speed = self.velocity.x.abs();
-        let strides_per_second = if self.on_wall {
+        let slides = matches!(self.action, Action::Climb { to_y } if self.slides_down(to_y));
+        let strides_per_second = if slides {
+            0.0
+        } else if self.on_wall {
             -self.velocity.y / CLIMB_STRIDE
         } else {
             speed / (stride_length(speed) * (1.0 - self.low) + CRAWL_STRIDE * self.low)

@@ -21,9 +21,11 @@ pub const CRAWLING_ROOM: f32 = 34.0;
 const SQUEEZING_ROOM: f32 = 24.0;
 
 const BODY_HEIGHT: f32 = 66.0;
+/// The edges of windows are thinner than this.
+const THIN: f32 = 10.0;
 /// Jumping up onto something, and jumping up to grab something.
 const HIGHEST_JUMP: f32 = 45.0;
-const HIGHEST_GRAB: f32 = 52.0;
+const HIGHEST_GRAB: f32 = 60.0;
 /// Kicking off one wall to get higher up on another, about a metre.
 const HIGHEST_WALL_JUMP: f32 = 38.0;
 /// About three metres. Anything deeper needs a wall or a rope.
@@ -43,6 +45,10 @@ pub struct Perch {
     pub last: Pos2,
     /// The box it belongs to. The sides of the screen and pipes have none.
     pub on_box: Option<usize>,
+    /// On a wall, the height where it ends. Below that his feet dangle.
+    pub wall_end: f32,
+    /// He hangs in the middle of a thin edge, like on a bar in a gym.
+    pub is_bar: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -55,6 +61,19 @@ pub enum Surface {
 impl Perch {
     pub fn is_top(&self) -> bool {
         self.surface == Surface::Top
+    }
+
+    /// Does a box start right where this wall is? Then he can climb onto it from here.
+    fn is_beside(&self, b: &Rect) -> bool {
+        let corner = match self.surface {
+            Surface::Wall(facing) if facing > 0.0 => b.left() - WALL_GAP,
+            Surface::Wall(_) => b.right() + WALL_GAP,
+            Surface::Top => return false,
+        };
+        let hang = b.top() + HAND_HEIGHT;
+        !self.is_bar
+            && (corner - self.first.x).abs() < 1.0
+            && (self.first.y - 1.0..self.last.y + 1.0).contains(&hang)
     }
 
     fn has(&self, place: Pos2) -> bool {
@@ -78,6 +97,10 @@ impl Post {
     fn starts_at(&self, x: f32, y: f32) -> bool {
         (self.x - x).abs() < 1.0 && (self.top - y).abs() < 1.0
     }
+
+    fn ends_at(&self, x: f32, y: f32) -> bool {
+        (self.x - x).abs() < 1.0 && (self.bottom - y).abs() < 1.0
+    }
 }
 
 /// A way from one perch to another.
@@ -98,6 +121,10 @@ pub enum Way {
     /// Turn around at the edge and hang from it by the hands.
     LowerDown,
     Swing(Swing),
+    /// Throw the hook over an edge high above and climb up the rope, hand over hand.
+    ClimbRope,
+    /// Hook the rope to the edge he hangs from, and slide down.
+    SlideDownRope,
 }
 
 /// The side of a window, or a line between two panels.
@@ -112,9 +139,9 @@ pub struct World {
     pub size: Vec2,
     /// Box 0 is the floor. In screen coordinates, a bigger `y` is lower down.
     pub boxes: Vec<Rect>,
-    /// This many of the first boxes are edges that the real screen shows already. The
-    /// others are made up, so they have to be drawn.
-    pub real_boxes: usize,
+    /// True for the made-up course. The real things on a screen can be seen already, but
+    /// made-up ones have to be drawn.
+    pub is_practice: bool,
     /// Thin upright lines that he can climb like a drainpipe. They don't block his way.
     pub posts: Vec<Post>,
     pub perches: Vec<Perch>,
@@ -215,15 +242,15 @@ impl World {
             top: 40.0,
             bottom: size.y,
         });
-        Self::new(size, &boxes, &posts, 0)
+        Self::new(size, &boxes, &posts, true)
     }
 
-    pub fn new(size: Vec2, boxes: &[Rect], posts: &[Post], real_boxes: usize) -> Self {
+    pub fn new(size: Vec2, boxes: &[Rect], posts: &[Post], is_practice: bool) -> Self {
         let floor = Rect::from_min_max(pos2(0.0, size.y - 5.0), size.to_pos2());
         let mut world = Self {
             size,
             boxes: [&[floor], boxes].concat(),
-            real_boxes,
+            is_practice,
             posts: posts.to_vec(),
             perches: vec![],
             links: vec![],
@@ -243,15 +270,26 @@ impl World {
                 first: pos2(b.left() + 4.0, b.top()),
                 last: pos2(b.right() - 4.0, b.top()),
                 on_box: Some(number),
+                wall_end: b.top(),
+                is_bar: false,
             });
         }
         for number in 1..self.boxes.len() {
             let b = self.boxes[number];
             for (facing, x) in [(1.0, b.left()), (-1.0, b.right())] {
+                if self.posts.iter().any(|post| post.ends_at(x, b.top())) {
+                    continue; // The wall of that post comes all the way down here.
+                }
                 // The side of a window goes on below the ledge along its top.
-                let goes_on = self.posts.iter().find(|post| post.starts_at(x, b.top()));
-                let lowest = goes_on.map_or(b.bottom() + HAND_HEIGHT - 8.0, |post| post.bottom);
-                self.add_wall(facing, x, b.top(), lowest, Some(number));
+                let post = self.posts.iter().find(|post| post.starts_at(x, b.top()));
+                let (end, lowest) = match post {
+                    Some(post) => (post.bottom, self.lowest_hang(post)),
+                    None => (b.bottom(), b.bottom() + HAND_HEIGHT - 8.0),
+                };
+                self.add_wall(facing, x, (b.top(), end), lowest, Some(number));
+            }
+            if b.height() < THIN {
+                self.add_bars(number);
             }
         }
         for post in self.posts.clone() {
@@ -273,16 +311,66 @@ impl World {
                 } else {
                     0.0
                 };
-                self.add_wall(facing, post.x, post.top + lower, post.bottom, None);
+                let height = (post.top + lower, post.bottom);
+                self.add_wall(facing, post.x, height, self.lowest_hang(&post), None);
             }
         }
         for (facing, x) in [(1.0, self.size.x), (-1.0, 0.0)] {
-            self.add_wall(facing, x, 40.0, self.size.y, None);
+            self.add_wall(facing, x, (40.0, self.size.y), self.size.y, None);
+        }
+    }
+
+    /// How low his feet can be on this post. When the bottom edge of the window starts
+    /// where the post ends, he can hang from that corner.
+    fn lowest_hang(&self, post: &Post) -> f32 {
+        let is_corner =
+            |b: &Rect| post.ends_at(b.left(), b.top()) || post.ends_at(b.right(), b.top());
+        if self.boxes.iter().any(is_corner) {
+            post.bottom + HAND_HEIGHT
+        } else {
+            post.bottom
+        }
+    }
+
+    /// Places along a thin edge where he can hang from it. They are only of use where he
+    /// can stand below, close enough to jump up or at least to throw his rope.
+    fn add_bars(&mut self, number: usize) {
+        let edge = self.boxes[number];
+        let mut facing = random_direction();
+        let mut x = edge.left() + 40.0;
+        while x < edge.right() - 40.0 {
+            let grounds = self.boxes.iter().filter(|b| {
+                let depth = b.top() - edge.top();
+                let in_reach = depth > STANDING_ROOM && depth < HAND_HEIGHT + ROPE_LENGTH;
+                in_reach && x > b.left() + 10.0 && x < b.right() - 10.0
+            });
+            // Whatever is in between would be in his way, so only look at the nearest.
+            let ground = grounds.map(|b| b.top()).fold(f32::INFINITY, f32::min);
+            if ground.is_finite() {
+                let feet = pos2(x, (edge.top() + HAND_HEIGHT).min(ground - 4.0));
+                self.perches.push(Perch {
+                    surface: Surface::Wall(facing),
+                    first: feet,
+                    last: feet,
+                    on_box: Some(number),
+                    wall_end: edge.bottom(),
+                    is_bar: true,
+                });
+                facing = -facing;
+            }
+            x += 110.0;
         }
     }
 
     /// Adds a wall if there is room beside it. A box underneath cuts it short.
-    fn add_wall(&mut self, facing: f32, wall_x: f32, top: f32, lowest: f32, on_box: Option<usize>) {
+    fn add_wall(
+        &mut self,
+        facing: f32,
+        wall_x: f32,
+        (top, wall_end): (f32, f32),
+        lowest: f32,
+        on_box: Option<usize>,
+    ) {
         let x = wall_x - facing * WALL_GAP;
         let mut lowest = lowest.max(top + HAND_HEIGHT);
         for b in &self.boxes {
@@ -300,6 +388,8 @@ impl World {
                 first: pos2(x, highest),
                 last: pos2(x, lowest),
                 on_box,
+                wall_end,
+                is_bar: false,
             });
         }
     }
@@ -327,31 +417,65 @@ impl World {
             (0..tries).filter_map(|_| imagine()).take(3).collect()
         };
 
-        if start.on_box.is_some() && start.on_box == goal.on_box {
-            return self.over_own_edge(start, goal, to).into_iter().collect();
+        let same_box = start.on_box.is_some() && start.on_box == goal.on_box;
+        let corner = |wall: &Perch, top: &Perch| {
+            let b = top.on_box.filter(|_| top.is_top());
+            b.is_some_and(|b| wall.is_beside(&self.boxes[b]))
+        };
+        if same_box || corner(start, goal) || corner(goal, start) {
+            return self.over_edge(start, goal, to).into_iter().collect();
         }
         let mut ways = several(60, &|| self.imagine_jump(start, goal, to));
         ways.extend(self.straight_down(start, goal, to));
+        ways.extend(self.up_a_rope(start, goal, to));
+        // Where he can climb up a rope, he can also slide back down.
+        ways.extend(self.up_a_rope(goal, start, from).map(|up| Link {
+            to,
+            leave: up.arrive,
+            arrive: up.leave,
+            way: Way::SlideDownRope,
+        }));
         ways
     }
 
-    /// Between the top of a box and its own sides.
-    fn over_own_edge(&self, start: &Perch, goal: &Perch, to: usize) -> Option<Link> {
+    /// From the ground right below a bar that is too high to jump to.
+    fn up_a_rope(&self, start: &Perch, goal: &Perch, to: usize) -> Option<Link> {
+        let leave = pos2(goal.first.x, start.first.y);
+        let rise = leave.y - goal.first.y;
+        let too_high = (HIGHEST_GRAB..ROPE_LENGTH).contains(&rise);
+        let way_up = Rect::from_min_max(goal.first, leave).expand2(vec2(5.0, -1.0));
+        let possible = start.is_top()
+            && goal.is_bar
+            && too_high
+            && start.has(leave)
+            && !self.hits_a_box(way_up, None);
+        possible.then_some(Link {
+            to,
+            leave,
+            arrive: goal.first,
+            way: Way::ClimbRope,
+        })
+    }
+
+    /// Between the top of a box and the walls at its edges.
+    fn over_edge(&self, start: &Perch, goal: &Perch, to: usize) -> Option<Link> {
         let top = if start.is_top() {
             start.first.y
         } else {
             goal.first.y
         };
+        // A tall wall can pass by several edges. Hang from the right one.
+        let hang = |wall: &Perch| wall.place_near(top + HAND_HEIGHT);
         let inside = |wall: &Perch, facing: f32| {
             let inwards = facing * (WALL_GAP + 12.0);
             pos2(wall.first.x + inwards, top)
         };
         let (leave, arrive, way) = match (start.surface, goal.surface) {
             (Surface::Wall(facing), Surface::Top) => {
-                (start.first, inside(start, facing), Way::PullUp)
+                (hang(start), inside(start, facing), Way::PullUp)
             }
             (Surface::Top, Surface::Wall(facing)) => {
-                (inside(goal, facing), goal.first, Way::LowerDown)
+                (inside(goal, facing), hang(goal), Way::LowerDown)
             }
             _ => return None,
         };
@@ -426,10 +550,14 @@ impl World {
             arrive,
             way: Way::Jump,
         };
-        let possible = start.has(leave)
+        // On a bar his hands touch the edge, and that is not a bump. Leaving it backwards
+        // would need a wall to kick off from.
+        let bar = goal.on_box.filter(|_| goal.is_bar);
+        let possible = !start.is_bar
+            && start.has(leave)
             && goal.has(arrive)
             && human_jump(start.surface, goal.surface, leave, arrive)
-            && self.can_leap(leave, launch(leave, arrive));
+            && self.can_leap(leave, launch(leave, arrive), bar);
         possible.then_some(link)
     }
 
@@ -441,8 +569,8 @@ impl World {
         let arrive = pos2(start.last.x, goal.first.y);
         let drop = arrive.y - start.last.y;
         let column = Rect::from_min_max(start.last, arrive).expand2(vec2(WALL_GAP - 1.0, -1.0));
-        let good_drop = (5.0..DEEPEST_DROP_FROM_WALL).contains(&drop);
-        if !good_drop || !goal.has(arrive) || self.hits_a_box(column) {
+        let good_drop = (3.0..DEEPEST_DROP_FROM_WALL).contains(&drop);
+        if !good_drop || !goal.has(arrive) || self.hits_a_box(column, None) {
             return None;
         }
         Some(Link {
@@ -460,10 +588,10 @@ impl World {
         let leave = near_end(start, -direction);
         let jump = vec2(
             direction * random_between(200.0, 290.0),
-            -random_between(130.0, 240.0),
+            -random_between(80.0, 240.0),
         );
         let catch_time = random_between(0.25, 0.6);
-        let above = self.boxes[fastrand::usize(1..self.boxes.len())];
+        let above = *fastrand::choice(&self.boxes[1..])?;
         let hook = pos2(
             random_between(above.left() + 6.0, above.right() - 6.0),
             above.bottom(),
@@ -505,10 +633,10 @@ impl World {
                 && (4.0..DEEPEST_DROP).contains(&drop)
                 && goal.has(arrive)
                 && (arrive.x - leave.x).abs() > 130.0
-                && self.can_leap(release, (velocity, flight_time));
+                && self.can_leap(release, (velocity, flight_time), None);
             good.then_some(arrive)
         };
-        if !self.can_leap(leave, (jump, catch_time)) || !self.can_swing(&swing) {
+        if !self.can_leap(leave, (jump, catch_time), None) || !self.can_swing(&swing) {
             return None;
         }
         let mut goals = self.perches.iter().enumerate();
@@ -550,25 +678,29 @@ impl World {
         above.map(|b| feet.y - b.bottom()).fold(feet.y, f32::min)
     }
 
-    fn hits_a_box(&self, area: Rect) -> bool {
-        self.boxes.iter().any(|b| b.intersects(area))
+    fn hits_a_box(&self, area: Rect, except: Option<usize>) -> bool {
+        let mut boxes = self.boxes.iter().enumerate();
+        boxes.any(|(number, b)| Some(number) != except && b.intersects(area))
     }
 
-    fn hits_body(&self, feet: Pos2, height: f32, half_width: f32) -> bool {
-        self.hits_a_box(Rect::from_min_max(
-            feet - vec2(half_width, height),
-            feet + vec2(half_width, 0.0),
-        ))
+    fn hits_body(&self, feet: Pos2, height: f32, except: Option<usize>) -> bool {
+        let body = Rect::from_min_max(feet - vec2(5.0, height), feet + vec2(5.0, 0.0));
+        self.hits_a_box(body, except)
     }
 
-    /// Can he fly this way without bumping into a box?
-    fn can_leap(&self, start: Pos2, (velocity, flight_time): (Vec2, f32)) -> bool {
+    /// Can he fly this way without bumping into a box, except for the one he wants to grab?
+    fn can_leap(
+        &self,
+        start: Pos2,
+        (velocity, flight_time): (Vec2, f32),
+        except: Option<usize>,
+    ) -> bool {
         const STEPS: usize = 24;
         (0..=STEPS).all(|step| {
             let time = flight_time * (0.02 + 0.96 * step as f32 / STEPS as f32);
             let feet = start + velocity * time + vec2(0.0, GRAVITY * time * time / 2.0);
             let on_screen = feet.x > 8.0 && feet.x < self.size.x - 8.0;
-            on_screen && !self.hits_body(feet - vec2(0.0, 0.5), BODY_HEIGHT, 5.0)
+            on_screen && !self.hits_body(feet - vec2(0.0, 0.5), BODY_HEIGHT, except)
         })
     }
 
@@ -579,7 +711,7 @@ impl World {
             let part = step as f32 / STEPS as f32;
             let angle = swing.start_angle + part * (swing.release_angle - swing.start_angle);
             let hands = swing.hands_at(angle);
-            !self.hits_body(hands + vec2(0.0, GRIP_HEIGHT), GRIP_HEIGHT, 5.0)
+            !self.hits_body(hands + vec2(0.0, GRIP_HEIGHT), GRIP_HEIGHT, None)
         })
     }
 }
@@ -682,7 +814,7 @@ mod tests {
             match link.way {
                 Way::Jump | Way::LetGo => assert!(drop <= DEEPEST_DROP, "a drop of {drop}"),
                 Way::Swing(swing) => assert!(swing.length <= ROPE_LENGTH),
-                Way::PullUp | Way::LowerDown => {}
+                Way::PullUp | Way::LowerDown | Way::ClimbRope | Way::SlideDownRope => {}
             }
         }
     }
