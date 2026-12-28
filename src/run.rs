@@ -226,7 +226,11 @@ impl Run {
                 let speed = CLIMB_SPEED * surge * (0.6 + 0.5 * self.mind.energy);
                 self.velocity.y = direction * speed;
                 self.position.y = approach(self.position.y, to_y, speed * dt);
-                (self.position.y - to_y).abs() < 0.5
+                let there = (self.position.y - to_y).abs() < 0.5;
+                if there {
+                    self.velocity = Vec2::ZERO;
+                }
+                there
             }
             Action::PullUp { to, from, seconds } => {
                 self.pull_up(world, to, from, self.action_time / seconds)
@@ -333,6 +337,7 @@ impl Run {
             }
             Step::LowerDown { to, hang } => {
                 self.edge_y = self.position.y;
+                self.velocity = Vec2::ZERO;
                 self.start(Action::LowerDown {
                     to,
                     hang,

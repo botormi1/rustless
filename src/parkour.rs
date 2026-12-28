@@ -84,7 +84,9 @@ fn cheapest(price: &[f32], done: &[bool]) -> Option<usize> {
 fn travel_price(world: &World, perch: usize, from: Pos2, to: Pos2, him: Condition) -> f32 {
     let distance = from.distance(to);
     if !world.perches[perch].is_top() {
-        return distance / CLIMBING_SPEED * (1.5 - 0.5 * him.energy);
+        // A long climb wears him out, so he would rather mix it with other moves.
+        let weariness = (distance / 140.0).powi(2);
+        return distance / CLIMBING_SPEED * (1.5 - 0.5 * him.energy) + weariness;
     }
     // Look at a few places on the way to see how much of it he has to crawl.
     let low_places = (0..=6).filter(|step| {

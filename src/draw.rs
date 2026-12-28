@@ -2,7 +2,7 @@
 
 use crate::run::Run;
 use crate::world::World;
-use eframe::egui::{Color32, Painter, Pos2, Shape, Stroke, StrokeKind, vec2};
+use eframe::egui::{Color32, Painter, Pos2, Shape, Stroke, StrokeKind, pos2, vec2};
 
 const LINE: Color32 = Color32::from_rgb(150, 150, 150);
 const INK: Color32 = Color32::from_rgb(38, 42, 54);
@@ -52,6 +52,9 @@ pub fn scene(painter: &Painter, world: &World, run: &Run) {
         painter.rect_stroke(*area * SCALE, 2.0, outline, StrokeKind::Inside);
     }
     let brush = Brush { painter };
+    for x in &world.pipes {
+        brush.line(pos2(*x, 0.0), pos2(*x, world.size.y), 2.0, LINE);
+    }
     flag(&brush, run.mind.destination.place);
     if let Some(rope) = run.rope {
         let hand = run.skeleton().near_arm[2];
