@@ -41,4 +41,10 @@ impl Scarf {
             self.points[i].y = self.points[i].y.min(floor - 1.5);
         }
     }
+
+    #[cfg(test)]
+    pub fn longest_link(&self) -> f32 {
+        let lengths = self.points.windows(2).map(|pair| pair[0].distance(pair[1]));
+        lengths.fold(0.0, f32::max)
+    }
 }

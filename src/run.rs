@@ -108,7 +108,11 @@ impl Run {
         self.update_feelings(dt);
         self.update_details(dt, speed_before);
         self.update_pose(dt);
-        let floor = world.platforms[self.platform].y;
+        // In the air there is no floor for the scarf to rest on.
+        let floor = match self.action {
+            Action::Fly { .. } => f32::INFINITY,
+            _ => world.platforms[self.platform].y,
+        };
         self.scarf.update(dt, self.skeleton().neck, floor);
     }
 
@@ -383,7 +387,7 @@ mod tests {
     #[test]
     fn a_long_life_is_varied_and_stays_in_the_world() {
         fastrand::seed(7);
-        let world = World::example();
+        let world = World::scattered(vec2(1500.0, 850.0));
         let mut run = Run::new(&world);
         let mut visited = vec![false; world.platforms.len()];
         let (mut moving, mut resting, mut frames) = (0, 0, 0);
@@ -391,6 +395,7 @@ mod tests {
         for _ in 0..30 * 60 * 120 {
             run.update(1.0 / 120.0, &world);
             assert!(run.position.is_finite());
+            assert!(run.scarf.longest_link() < 6.0, "the scarf must not stretch");
             assert!(run.position.x > 0.0 && run.position.x < world.size.x);
             assert!(run.position.y > 0.0 && run.position.y < world.size.y);
 

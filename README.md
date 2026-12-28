@@ -4,8 +4,9 @@ Run is a small, restless character who treats your screen as an obstacle course.
 Nothing he does is a recorded animation or a fixed loop. He gets curious, bored and
 tired, decides what to do about it, and his body works out how to move.
 
-This is the first step: Run lives in an ordinary window with a few platforms. The
-plan is to let him out onto the real desktop when the computer is idle.
+Run lives in a see-through layer above your windows, and your clicks pass straight
+through him. For now he runs on made-up platforms. Next, your real windows become
+his obstacle course.
 
 ## Try it
 
@@ -14,6 +15,8 @@ Install [Rust](https://rustup.rs), then run this in the project folder:
 ```bash
 cargo run
 ```
+
+To send him home, press Ctrl+C in the same terminal.
 
 ## How it fits together
 
@@ -32,7 +35,7 @@ Start with `src/main.rs`, then read `src/mind.rs`.
 ## Next
 
 - Climbing, a grappling hook and swinging
-- A transparent window over the real desktop
+- Standing on the edges of real windows
 - Appearing when the computer is idle, and vanishing when someone returns
 - Windows support
 

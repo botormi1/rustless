@@ -6,3 +6,7 @@ edition = "2024"
 [dependencies]
 eframe = "0.38.1"
 fastrand = "2.5.0"
+
+# A little optimisation, so that Run is light on the computer while we develop.
+[profile.dev]
+opt-level = 1

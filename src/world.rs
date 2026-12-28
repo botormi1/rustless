@@ -47,21 +47,38 @@ pub struct World {
 }
 
 impl World {
-    /// A hand-made place to play in. One day these lines come from a real desktop.
-    pub fn example() -> Self {
-        Self {
-            size: vec2(960.0, 600.0),
-            platforms: vec![
-                Platform::new(12.0, 948.0, 560.0),
-                Platform::new(620.0, 900.0, 470.0),
-                Platform::new(330.0, 540.0, 450.0),
-                Platform::new(60.0, 260.0, 380.0),
-                Platform::new(380.0, 600.0, 340.0),
-                Platform::new(700.0, 880.0, 360.0),
-                Platform::new(480.0, 740.0, 240.0),
-                Platform::new(130.0, 350.0, 230.0),
-                Platform::new(800.0, 920.0, 200.0),
-            ],
+    /// Scatters platforms over a screen of this size, differently every time.
+    /// One day they will be the edges of real windows.
+    pub fn scattered(size: Vec2) -> Self {
+        let floor = Platform::new(0.0, size.x, size.y - 3.0);
+        let mut world = Self {
+            size,
+            platforms: vec![floor],
+        };
+        for _ in 0..300 {
+            let width = random_between(130.0, 330.0);
+            let left = random_between(10.0, size.x - width - 10.0);
+            let y = random_between(130.0, size.y - 90.0);
+            world.add_if_useful(Platform::new(left, left + width, y));
+        }
+        world
+    }
+
+    /// Keeps a platform only if it has space around it and Run can still get everywhere.
+    fn add_if_useful(&mut self, new: Platform) {
+        let too_close = self.platforms.iter().any(|old| {
+            let side_by_side = new.left > old.right + 40.0 || new.right < old.left - 40.0;
+            !side_by_side && (new.y - old.y).abs() < 85.0
+        });
+        if too_close {
+            return;
+        }
+        self.platforms.push(new);
+        // A new platform can also block the way to an older one, so check them all.
+        let all_connected = (1..self.platforms.len())
+            .all(|other| self.route(0, other).is_some() && self.route(other, 0).is_some());
+        if !all_connected {
+            self.platforms.pop();
         }
     }
 
@@ -94,7 +111,7 @@ impl World {
     /// Imagines a few different jumps and returns the first one that works.
     /// The randomness is why Run rarely makes the same jump twice.
     fn find_hop(&self, from: usize, to: usize) -> Option<Hop> {
-        (0..16)
+        (0..200)
             .map(|_| self.imagine_hop(from, to))
             .find(|hop| self.hop_works(from, hop))
     }
@@ -188,11 +205,18 @@ mod tests {
 
     #[test]
     fn every_platform_can_be_reached_from_every_other() {
-        fastrand::seed(1);
-        let world = World::example();
-        for start in 0..world.platforms.len() {
-            for goal in 0..world.platforms.len() {
-                assert!(world.route(start, goal).is_some(), "{start} -> {goal}");
+        for seed in 0..8 {
+            fastrand::seed(seed);
+            let world = World::scattered(vec2(1500.0, 850.0));
+            let count = world.platforms.len();
+            assert!(count > 6, "only {count} places to play");
+
+            for start in 0..count {
+                for goal in 0..count {
+                    // A hard jump may take him more than one try to imagine.
+                    let found = (0..5).any(|_| world.route(start, goal).is_some());
+                    assert!(found, "world {seed}: no way from {start} to {goal}");
+                }
             }
         }
     }
