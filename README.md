@@ -36,7 +36,8 @@ been there.
   plans. How he runs, waves and yawns he learned from recordings of real people. The
   climbing, jumping and flipping he works out on the spot. We don't know what he'll
   do next either.
-- **Snoop.** He never looks at your screen, takes screenshots or goes online. One day
+- **Snoop.** He never looks at your screen, takes screenshots or goes online. He knows how
+  long ago you last touched the mouse or keyboard, but not what you did with them. One day
   he'll climb your real windows, and even then he'll only need to know where their
   edges are. What's inside is your business.
 - **Get in your way.** Clicks go straight through him. He doesn't take it personally.
@@ -57,7 +58,9 @@ because of course he does.
 cargo run -- --style 1.0
 ```
 
-To send him home, press Ctrl+C in the same terminal. He'll be fine.
+Then take your hands off the mouse and the keyboard. Run only comes out when he thinks
+you have left, and one touch makes him vanish. For now he waits 3 seconds. Click the
+little runner in the top bar to make him more patient, or to send him home.
 
 He lives on macOS. A holiday home on Windows is planned.
 
@@ -75,6 +78,7 @@ He lives on macOS. A holiday home on Windows is planned.
 | `src/scarf.rs` | The scarf. It has its own file. It earned it |
 | `src/recorded.rs` | How real people run, wave and yawn, from the files in `src/moves` |
 | `src/draw.rs` | Paints everything |
+| `src/topbar.rs` | The little runner in the top bar, and his menu |
 
 New here? Start with `src/main.rs`, then read `src/mind.rs`.
 
@@ -85,7 +89,6 @@ None of this works yet, but Run has been told, and he is stretching.
 - Real windows to climb on
 - Vaults and wall runs
 - Things to collect, and things to fight
-- Appearing when you leave your desk, and acting innocent when you return
 
 ## Thank you
 
