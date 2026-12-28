@@ -5,8 +5,10 @@
 //! `world` is where he lives, `mind` decides, `parkour` picks
 //! his moves, `run` is his body, `pose` works out
 //! how that body looks, `recorded` holds moves of real people, `scarf` trails behind
-//! him, `draw` paints it all, and `topbar` is the icon at the top of the screen.
+//! him, `windows` finds the windows, `desktop` turns them into a world, `draw` paints it
+//! all, and `topbar` is the icon at the top of the screen.
 
+mod desktop;
 mod draw;
 mod mind;
 mod parkour;
@@ -16,47 +18,109 @@ mod rope;
 mod run;
 mod scarf;
 mod topbar;
+mod windows;
 mod world;
 
 use eframe::egui;
 use run::Run;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use system_idle_time::get_idle_time;
 use topbar::TopBar;
 use world::World;
 
 /// Run's life moves in equal small steps, however fast the screen is.
 const TIME_STEP: f32 = 1.0 / 120.0;
-/// How often he checks whether you have left, while he is hiding.
-const TIME_BETWEEN_PEEKS: Duration = Duration::from_millis(200);
+/// Sixty pictures a second look smooth, and leave the computer time for other things.
+const TIME_PER_PICTURE: Duration = Duration::from_micros(16_600);
+/// While he is out, windows rarely move, so he looks for changes only now and then.
+const TIME_BETWEEN_LOOKS: Duration = Duration::from_secs(2);
+/// The most he catches up on after he was hidden, in seconds.
+const LONGEST_CATCH_UP: f32 = 600.0;
+
+/// Choices from the command line.
+#[derive(Clone, Copy)]
+struct Options {
+    style: f32,
+    /// Run on the made-up busy screen instead of on the real windows.
+    practice: bool,
+}
 
 struct App {
     top_bar: TopBar,
-    style: f32,
+    options: Options,
+    /// The windows that the world was made from, in Run's own units.
+    windows: Vec<egui::Rect>,
     world: World,
     run: Run,
+    is_out: bool,
+    last_look: Instant,
+    /// Up to here he has lived his life.
+    lived_until: Instant,
     /// Real time that has passed but that Run hasn't lived through yet.
     waiting_time: f32,
 }
 
 impl App {
-    fn new(size: egui::Vec2, style: f32, top_bar: TopBar) -> Self {
+    fn new(size: egui::Vec2, options: Options, top_bar: TopBar) -> Self {
         let world = World::busy_screen(size);
-        let run = Run::new(&world, style);
+        let run = Run::new(&world, options.style);
         Self {
             top_bar,
-            style,
+            options,
+            windows: vec![],
             world,
             run,
+            is_out: false,
+            last_look: Instant::now(),
+            lived_until: Instant::now(),
             waiting_time: 0.0,
         }
     }
 
-    /// True while nobody has touched the mouse or the keyboard for long enough. One
-    /// touch, and the count starts at zero again, so he is gone at once.
-    fn nobody_is_here(&self) -> bool {
-        // If the system can't tell, stay hidden rather than get in the way.
-        get_idle_time().is_ok_and(|time| time.as_secs_f32() >= self.top_bar.wait)
+    /// Looks where the windows are. If anything has changed, he gets a new world.
+    fn look_around(&mut self, ctx: &egui::Context) {
+        self.last_look = Instant::now();
+        let layer = ctx.content_rect();
+        let size = layer.size() / draw::SCALE;
+        if size.x < 400.0 || size.y < 300.0 {
+            return; // The layer hasn't got its real size yet.
+        }
+        if self.options.practice {
+            if size != self.world.size {
+                self.world = World::busy_screen(size);
+                self.run = Run::new(&self.world, self.options.style);
+            }
+            return;
+        }
+
+        // Windows are measured from the corner of the screen, but he starts to count at
+        // the corner of his layer, which is below the top bar.
+        let corner = ctx.input(|input| input.viewport().inner_rect);
+        let corner = corner.unwrap_or(layer).min.to_vec2();
+        let found = windows::find_windows().into_iter();
+        let windows: Vec<_> = found
+            .map(|window| window.translate(-corner) / draw::SCALE)
+            .collect();
+        let first_time = self.world.real_boxes == 0;
+        let same_size = size == self.world.size;
+        if first_time || !same_size || windows != self.windows {
+            let before = (same_size && !first_time).then_some(&self.world);
+            self.world = desktop::world_from(&windows, size, before);
+            self.run = self.run.moved_to(&self.world);
+            self.windows = windows;
+        }
+    }
+
+    /// Lets him live until this moment. Even while he is hidden he never stops running:
+    /// when he comes out, he quickly lives through the time that you have missed.
+    fn catch_up(&mut self) {
+        let passed = self.lived_until.elapsed().as_secs_f32();
+        self.lived_until = Instant::now();
+        self.waiting_time = (self.waiting_time + passed).min(LONGEST_CATCH_UP);
+        while self.waiting_time >= TIME_STEP {
+            self.run.update(TIME_STEP, &self.world);
+            self.waiting_time -= TIME_STEP;
+        }
     }
 }
 
@@ -66,29 +130,25 @@ impl eframe::App for App {
         if self.top_bar.handle_clicks() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        // While you are here he is nowhere to be seen, and his life stands still.
-        if !self.nobody_is_here() {
-            ui.ctx().request_repaint_after(TIME_BETWEEN_PEEKS);
+
+        // He is only out while nobody touches the mouse or the keyboard. One touch, and
+        // the count starts at zero again. If the system can't tell, he stays hidden.
+        let still_for = get_idle_time().map_or(0.0, |time| time.as_secs_f32());
+        let wait = self.top_bar.wait - still_for;
+        if wait > 0.0 {
+            self.is_out = false;
+            let next_peek = Duration::from_secs_f32(wait.clamp(0.05, 0.5));
+            ui.ctx().request_repaint_after(next_peek);
             return;
         }
 
-        // When the window gets its real size, or the screen changes, start afresh.
-        let size = ui.ctx().content_rect().size() / draw::SCALE;
-        if size != self.world.size && size.x > 400.0 && size.y > 300.0 {
-            self.world = World::busy_screen(size);
-            self.run = Run::new(&self.world, self.style);
+        if !self.is_out || self.last_look.elapsed() > TIME_BETWEEN_LOOKS {
+            self.look_around(ui.ctx());
+            self.is_out = true;
         }
-
-        // After a long pause, such as a sleeping Mac, don't try to catch up.
-        let elapsed = ui.input(|input| input.unstable_dt);
-        self.waiting_time += elapsed.min(0.1);
-        while self.waiting_time >= TIME_STEP {
-            self.run.update(TIME_STEP, &self.world);
-            self.waiting_time -= TIME_STEP;
-        }
-
+        self.catch_up();
         draw::scene(ui.painter(), &self.world, &self.run);
-        ui.ctx().request_repaint();
+        ui.ctx().request_repaint_after(TIME_PER_PICTURE);
     }
 
     /// An invisible background, so that only Run and his platforms can be seen.
@@ -116,7 +176,10 @@ fn style_from_command_line() -> f32 {
 }
 
 fn main() -> eframe::Result {
-    let style = style_from_command_line();
+    let options = Options {
+        style: style_from_command_line(),
+        practice: std::env::args().any(|word| word == "--practice"),
+    };
     // A see-through layer that fills the desktop and floats above other windows.
     // Clicks pass straight through it to whatever is underneath.
     let start_size = egui::vec2(960.0, 600.0);
@@ -129,7 +192,7 @@ fn main() -> eframe::Result {
         .with_always_on_top()
         .with_mouse_passthrough(true)
         .with_active(false);
-    let mut options = eframe::NativeOptions {
+    let mut native = eframe::NativeOptions {
         viewport: layer,
         ..Default::default()
     };
@@ -137,12 +200,12 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     {
         use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-        options.event_loop_builder = Some(Box::new(|builder| {
+        native.event_loop_builder = Some(Box::new(|builder| {
             builder.with_activation_policy(ActivationPolicy::Accessory);
         }));
     }
     let start = move |_: &eframe::CreationContext| -> Result<Box<dyn eframe::App>, _> {
-        Ok(Box::new(App::new(start_size, style, TopBar::new()?)))
+        Ok(Box::new(App::new(start_size, options, TopBar::new()?)))
     };
-    eframe::run_native("Rustless", options, Box::new(start))
+    eframe::run_native("Rustless", native, Box::new(start))
 }

@@ -143,7 +143,7 @@ pub struct Mind {
     pub breathless: f32,
 
     /// From 0.0 (pure parkour: efficient) to 1.0 (free running: playful).
-    style: f32,
+    pub style: f32,
     /// He never does the same trick twice in a row.
     last_trick: Trick,
     last_swing: f32,

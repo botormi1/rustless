@@ -73,13 +73,16 @@ impl Brush<'_> {
 
 /// Everything that isn't drawn stays see-through, so the desktop shows behind it.
 pub fn scene(painter: &Painter, world: &World, run: &Run) {
-    for area in &world.boxes {
+    // The edges of real windows can be seen already. Only draw what he made up.
+    for area in &world.boxes[world.real_boxes..] {
         let outline = Stroke::new(1.0, LINE);
         painter.rect_stroke(*area * SCALE, 2.0, outline, StrokeKind::Inside);
     }
-    for x in &world.pipes {
-        let ends = [pos2(*x, 0.0) * SCALE, pos2(*x, world.size.y) * SCALE];
-        painter.line_segment(ends, Stroke::new(1.0, LINE));
+    if world.real_boxes == 0 {
+        for post in &world.posts {
+            let ends = [pos2(post.x, 0.0) * SCALE, pos2(post.x, post.bottom) * SCALE];
+            painter.line_segment(ends, Stroke::new(1.0, LINE));
+        }
     }
     let brush = Brush { painter };
     flag(&brush, run.mind.flag, run.breath);

@@ -8,9 +8,10 @@ This is Run. He has a scarf, no job and somewhere to be. Specifically, wherever 
 little flag is. When he reaches it, he sometimes throws himself a tiny party. Then the
 flag moves, and off he goes again. He has not noticed the pattern. Please don't tell him.
 
-Run lives on top of your desktop, but he hasn't met your windows yet. For now he
-trains on a made-up course: outlined boxes, drawn over whatever you have open.
-Every hero needs a training montage.
+Run lives on top of your desktop. He runs along the edges of your windows and climbs up
+their sides. Where there is too little to climb on, he makes up a few ledges of his own:
+those are the outlined boxes. The course in the picture is all made up. Every hero needs
+a training montage.
 
 ## Things Run can do
 
@@ -37,9 +38,9 @@ been there.
   climbing, jumping and flipping he works out on the spot. We don't know what he'll
   do next either.
 - **Snoop.** He never looks at your screen, takes screenshots or goes online. He knows how
-  long ago you last touched the mouse or keyboard, but not what you did with them. One day
-  he'll climb your real windows, and even then he'll only need to know where their
-  edges are. What's inside is your business.
+  long ago you last touched the mouse or keyboard, but not what you did with them. He
+  asks where your windows are and how big they are, and that's all. What's inside is your
+  business.
 - **Get in your way.** Clicks go straight through him. He doesn't take it personally.
 
 ## Let him out
@@ -62,6 +63,12 @@ Then take your hands off the mouse and the keyboard. Run only comes out when he 
 you have left, and one touch makes him vanish. For now he waits 3 seconds. Click the
 little runner in the top bar to make him more patient, or to send him home.
 
+Want to see the course from the picture? Send him to practice:
+
+```bash
+cargo run -- --practice
+```
+
 He lives on macOS. A holiday home on Windows is planned.
 
 ## What's inside his head (and the rest of him)
@@ -77,6 +84,8 @@ He lives on macOS. A holiday home on Windows is planned.
 | `src/pose.rs` | Where his knees go |
 | `src/scarf.rs` | The scarf. It has its own file. It earned it |
 | `src/recorded.rs` | How real people run, wave and yawn, from the files in `src/moves` |
+| `src/windows.rs` | Asks where your windows are, and nothing else |
+| `src/desktop.rs` | Turns windows into things to climb, and makes up the rest |
 | `src/draw.rs` | Paints everything |
 | `src/topbar.rs` | The little runner in the top bar, and his menu |
 
@@ -86,7 +95,7 @@ New here? Start with `src/main.rs`, then read `src/mind.rs`.
 
 None of this works yet, but Run has been told, and he is stretching.
 
-- Real windows to climb on
+- Climbing on what is inside your windows, not only on their edges
 - Vaults and wall runs
 - Things to collect, and things to fight
 

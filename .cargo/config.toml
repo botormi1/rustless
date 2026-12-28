@@ -1,0 +1,3 @@
+# Build with a few cores only, so that the fans stay quiet.
+[build]
+jobs = 4

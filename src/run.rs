@@ -133,13 +133,33 @@ pub struct Run {
 
 impl Run {
     pub fn new(world: &World, style: f32) -> Self {
-        let position = pos2(600.0, world.perches[0].first.y);
+        Self::start_at(world, 0, pos2(600.0, world.perches[0].first.y), style)
+    }
+
+    /// The same Run in a new world, on the nearest place where he can stand. When the
+    /// windows have moved, his old plans are of no use.
+    pub fn moved_to(&self, world: &World) -> Self {
+        let nearest_place = |perch: usize| {
+            let top = &world.perches[perch];
+            pos2(self.position.x.clamp(top.first.x, top.last.x), top.first.y)
+        };
+        let distance = |perch: usize| nearest_place(perch).distance(self.position);
+        let places = world.destinations.iter().copied();
+        let perch = places.min_by(|a, b| distance(*a).total_cmp(&distance(*b)));
+        let perch = perch.unwrap_or(0);
+        let mut run = Self::start_at(world, perch, nearest_place(perch), self.mind.style);
+        run.mind.energy = self.mind.energy;
+        run.mind.breathless = self.mind.breathless;
+        run
+    }
+
+    fn start_at(world: &World, perch: usize, position: Pos2, style: f32) -> Self {
         Self {
             position,
             velocity: Vec2::ZERO,
             facing: 1.0,
             turn: 1.0,
-            perch: 0,
+            perch,
             on_wall: false,
             wall_below: 0.0,
             low: 0.0,
@@ -156,7 +176,7 @@ impl Run {
             sway: 0.0,
             breath: 0.0,
             eyes_closed: false,
-            mind: Mind::new(world, 0, position, style),
+            mind: Mind::new(world, perch, position, style),
             scarf: Scarf::new(position - vec2(0.0, 50.0)),
             plan: VecDeque::new(),
             next_blink: 2.0,

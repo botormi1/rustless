@@ -74,6 +74,12 @@ impl Perch {
     }
 }
 
+impl Post {
+    fn starts_at(&self, x: f32, y: f32) -> bool {
+        (self.x - x).abs() < 1.0 && (self.top - y).abs() < 1.0
+    }
+}
+
 /// A way from one perch to another.
 #[derive(Clone, Copy)]
 pub struct Link {
@@ -94,12 +100,23 @@ pub enum Way {
     Swing(Swing),
 }
 
+/// The side of a window, or a line between two panels.
+#[derive(Clone, Copy)]
+pub struct Post {
+    pub x: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
 pub struct World {
     pub size: Vec2,
     /// Box 0 is the floor. In screen coordinates, a bigger `y` is lower down.
     pub boxes: Vec<Rect>,
-    /// Tall thin lines that he can climb like a drainpipe. They don't block his way.
-    pub pipes: Vec<f32>,
+    /// This many of the first boxes are edges that the real screen shows already. The
+    /// others are made up, so they have to be drawn.
+    pub real_boxes: usize,
+    /// Thin upright lines that he can climb like a drainpipe. They don't block his way.
+    pub posts: Vec<Post>,
     pub perches: Vec<Perch>,
     /// For every perch, the ways that lead away from it.
     pub links: Vec<Vec<Link>>,
@@ -108,7 +125,7 @@ pub struct World {
 }
 
 /// The things on a busy screen with a chat window, as left, top, right, bottom.
-/// One day this list comes from the real screen.
+/// He practises here with `--practice`, and so do the tests.
 const BUSY_SCREEN: &[[f32; 4]] = &[
     // A side bar.
     [18.0, 56.0, 73.0, 73.0],
@@ -193,16 +210,21 @@ impl World {
                 Rect::from_min_max(place(*left, *top), place(*right, *bottom))
             })
             .collect();
-        let pipes = BUSY_SCREEN_LINES.map(|x| x * scale.x);
-        Self::new(size, &boxes, &pipes)
+        let posts = BUSY_SCREEN_LINES.map(|x| Post {
+            x: x * scale.x,
+            top: 40.0,
+            bottom: size.y,
+        });
+        Self::new(size, &boxes, &posts, 0)
     }
 
-    pub fn new(size: Vec2, boxes: &[Rect], pipes: &[f32]) -> Self {
+    pub fn new(size: Vec2, boxes: &[Rect], posts: &[Post], real_boxes: usize) -> Self {
         let floor = Rect::from_min_max(pos2(0.0, size.y - 5.0), size.to_pos2());
         let mut world = Self {
             size,
             boxes: [&[floor], boxes].concat(),
-            pipes: pipes.to_vec(),
+            real_boxes,
+            posts: posts.to_vec(),
             perches: vec![],
             links: vec![],
             destinations: vec![],
@@ -226,20 +248,35 @@ impl World {
         for number in 1..self.boxes.len() {
             let b = self.boxes[number];
             for (facing, x) in [(1.0, b.left()), (-1.0, b.right())] {
-                self.add_wall(
-                    facing,
-                    x,
-                    b.top(),
-                    b.bottom() + HAND_HEIGHT - 8.0,
-                    Some(number),
-                );
+                // The side of a window goes on below the ledge along its top.
+                let goes_on = self.posts.iter().find(|post| post.starts_at(x, b.top()));
+                let lowest = goes_on.map_or(b.bottom() + HAND_HEIGHT - 8.0, |post| post.bottom);
+                self.add_wall(facing, x, b.top(), lowest, Some(number));
             }
         }
-        let mut sides = vec![(1.0, self.size.x), (-1.0, 0.0)];
-        for x in &self.pipes {
-            sides.extend([(1.0, *x), (-1.0, *x)]);
+        for post in self.posts.clone() {
+            for facing in [1.0, -1.0] {
+                // A ledge at the top of the post is in his way on one side, and has
+                // made a wall of the other side already.
+                let corner = |b: &&Rect| {
+                    let end = if facing > 0.0 { b.left() } else { b.right() };
+                    post.starts_at(end, b.top())
+                };
+                if self.boxes.iter().any(|b| corner(&b)) {
+                    continue;
+                }
+                let blocked = |b: &Rect| {
+                    post.starts_at(b.left(), b.top()) || post.starts_at(b.right(), b.top())
+                };
+                let lower = if self.boxes.iter().any(blocked) {
+                    36.0
+                } else {
+                    0.0
+                };
+                self.add_wall(facing, post.x, post.top + lower, post.bottom, None);
+            }
         }
-        for (facing, x) in sides {
+        for (facing, x) in [(1.0, self.size.x), (-1.0, 0.0)] {
             self.add_wall(facing, x, 40.0, self.size.y, None);
         }
     }
