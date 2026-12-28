@@ -2,7 +2,7 @@
 
 **He's late. We don't know what for.**
 
-![Run running, climbing, leaping and flipping from flag to flag across a made-up screen](media/run.gif)
+![Run running, climbing, swinging and flipping from flag to flag across a made-up screen](media/run.gif)
 
 This is Run. He has a scarf, no job and somewhere to be. Specifically, wherever that
 little flag is. When he reaches it, he sometimes throws himself a tiny party. Then the
