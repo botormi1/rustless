@@ -41,7 +41,9 @@ impl Scarf {
             if link.length() > LINK_LENGTH {
                 self.points[i] = self.points[i - 1] + link.normalized() * LINK_LENGTH;
             }
-            self.points[i].y = self.points[i].y.min(floor - 1.5);
+            // When a floor appears under the scarf, it is pulled up onto it bit by bit.
+            let below = (self.points[i].y - (floor - 1.5)).clamp(0.0, 2.0);
+            self.points[i].y -= below;
         }
     }
 

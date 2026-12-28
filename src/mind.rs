@@ -107,14 +107,16 @@ pub enum Gesture {
     LookAround,
     PeekDown,
     Stretch,
-    TapFoot,
+    CheckWatch,
     Cheer,
     CatchBreath,
     Sit,
     SitOnEdge,
     Nap,
-    /// Comes up to the glass, looks at you, and knocks.
-    Knock,
+    /// Something was so funny that he has to hold his knees.
+    Laugh,
+    /// He knows that you are there.
+    Wave,
 }
 
 impl Gesture {
@@ -148,7 +150,7 @@ pub struct Mind {
     /// When he last did a trick or a swing.
     last_fun: f32,
     pull_ups: u32,
-    last_knock: f32,
+    last_wave: f32,
     /// Where his thoughts are. The flag stays behind until he has touched it.
     pub destination: Destination,
     pub flag: Pos2,
@@ -170,7 +172,7 @@ impl Mind {
             last_swing: -20.0,
             last_fun: 0.0,
             pull_ups: 0,
-            last_knock: -60.0,
+            last_wave: -60.0,
             destination: Destination {
                 perch: here,
                 place: position,
@@ -230,9 +232,9 @@ impl Mind {
             return self.rest(world, here, position);
         }
         // Now and then he remembers that somebody is watching.
-        if has_room && self.clock - self.last_knock > 150.0 && fastrand::f32() < 0.3 {
-            self.last_knock = self.clock;
-            return vec![Step::Act(Gesture::Knock, random_between(3.0, 4.4))];
+        if has_room && self.clock - self.last_wave > 150.0 && fastrand::f32() < 0.3 {
+            self.last_wave = self.clock;
+            return vec![Step::Act(Gesture::Wave, 2.3)];
         }
         self.travel(world, here, position, has_room)
     }
@@ -417,15 +419,15 @@ impl Mind {
 
     fn excuse_to_stop(&self) -> Step {
         match fastrand::u32(0..4) {
-            0 => Step::Act(Gesture::TapFoot, random_between(1.0, 2.0)),
-            1 => Step::Act(Gesture::Stretch, random_between(1.4, 2.2)),
+            0 => Step::Act(Gesture::CheckWatch, random_between(2.0, 2.6)),
+            1 => Step::Act(Gesture::Stretch, random_between(3.4, 4.4)),
             _ => Step::Act(Gesture::LookAround, random_between(1.0, 2.0)),
         }
     }
 
     /// He made it! Mostly that is a reason to go faster, sometimes one to show off.
     fn celebrate(&mut self, here: usize, position: Pos2) -> Vec<Step> {
-        let cheer = Step::Act(Gesture::Cheer, random_between(0.6, 1.2));
+        let cheer = Step::Act(Gesture::Cheer, random_between(1.4, 2.6));
         if self.energy < 0.4 {
             let look = Step::Act(Gesture::LookAround, random_between(0.8, 1.8));
             return if fastrand::bool() {
@@ -440,6 +442,10 @@ impl Mind {
                 ..Leap::plain(here, position)
             })],
             _ if fastrand::f32() < 0.25 => vec![cheer],
+            // Sometimes he can't believe that it worked.
+            _ if fastrand::f32() < 0.12 => {
+                vec![Step::Act(Gesture::Laugh, random_between(3.0, 4.6))]
+            }
             _ => vec![],
         }
     }
@@ -453,7 +459,7 @@ impl Mind {
         if self.energy < 0.3 && fastrand::bool() {
             plan.push(Step::Act(Gesture::Sit, random_between(2.0, 4.0)));
             plan.push(Step::Act(Gesture::Nap, long * 1.2));
-            plan.push(Step::Act(Gesture::Stretch, 2.2));
+            plan.push(Step::Act(Gesture::Stretch, 4.4));
         } else if here != 0 && fastrand::f32() < 0.6 {
             // Sit with his legs over the nearest side. The floor (perch 0) has none.
             let top = &world.perches[here];

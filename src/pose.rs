@@ -4,9 +4,9 @@
 //! up. Angles are in radians: 0.0 hangs straight down (arms) or stands straight up
 //! (body), and positive leans or reaches forwards.
 
-use crate::draw::knock;
 use crate::mind::{Gesture, Trick};
 use crate::parkour::Landing;
+use crate::recorded;
 use crate::rope::GRIP_HEIGHT;
 use crate::run::{Action, Run};
 use crate::world::WALL_GAP;
@@ -18,6 +18,9 @@ const HALF_LEG: f32 = 15.0;
 const HALF_ARM: f32 = 12.5;
 /// Rolls and flips turn around this height.
 const MIDDLE: f32 = 18.0;
+/// From the top of his body to the middle of his head, and how big his head is.
+const NECK: f32 = 12.0;
+pub const HEAD_RADIUS: f32 = 10.5;
 /// How far he climbs with one reach of each hand.
 pub const CLIMB_STRIDE: f32 = 70.0;
 pub const CRAWL_STRIDE: f32 = 34.0;
@@ -80,7 +83,9 @@ impl Pose {
             Action::FlyToRope { swing, .. } => shooting(run, swing.hook, time / swing.catch_time),
             Action::Swing { .. } => swinging(run),
             Action::Climb { .. } => climbing(run.stride, run.wall_below),
-            Action::PullUp { from, seconds, .. } => over_an_edge(run, from, time / seconds),
+            Action::PullUp { from, seconds, .. } => {
+                over_an_edge(run, from, struggle(time / seconds, run.mind.energy))
+            }
             Action::LowerDown { hang, seconds, .. } => {
                 over_an_edge(run, hang, 1.0 - time / seconds)
             }
@@ -99,11 +104,13 @@ impl Pose {
         };
         // Under a low ceiling he slides if he is fast enough. Otherwise he crawls.
         let crawl = run.low * share_of_crawling(run);
-        let slide = smooth((run.velocity.x.abs() - 75.0) / 50.0);
-        let low = Pose::between(crawling(run.stride), sliding(), slide);
+        let low = Pose::between(crawling(run.stride), sliding(), smooth(run.slide));
         pose = Pose::between(pose, low, smooth(crawl));
         // Under a very low one he lies flat and wriggles through.
         pose = Pose::between(pose, squeezing(run.stride), smooth(crawl * run.flat));
+        if crawl > 0.0 {
+            pose = pose.out_of_the_ground();
+        }
         pose.lean += run.sway * (1.0 - crawl);
         // His eyes are already on the next target.
         pose.nod -= run.gaze;
@@ -147,20 +154,60 @@ impl Pose {
 
     /// A pose part of the way from one to another.
     fn between(from: Pose, to: Pose, amount: f32) -> Pose {
-        from.plus(from, -amount).plus(to, amount)
+        from.plus(to.minus(from), amount)
+    }
+
+    /// What has to be added to `other` to get this pose. An arm that goes from one to
+    /// the other always takes the shortest way round.
+    pub fn minus(self, other: Pose) -> Pose {
+        let mut difference = self.plus(other, -1.0);
+        for arm in [&mut difference.near_arm, &mut difference.far_arm] {
+            arm.shoulder -= TAU * (arm.shoulder / TAU).round();
+        }
+        difference
+    }
+
+    fn raised(mut self, by: f32) -> Pose {
+        for height in [
+            &mut self.hip.y,
+            &mut self.near_foot.y,
+            &mut self.far_foot.y,
+            &mut self.pivot,
+        ] {
+            *height += by;
+        }
+        self
+    }
+
+    /// Lifts or lowers the whole figure until its lowest part touches the ground.
+    fn on_the_ground(self) -> Pose {
+        self.raised(self.depth_in_the_ground())
+    }
+
+    /// Lifts him only if a part of him is in the ground.
+    pub fn out_of_the_ground(self) -> Pose {
+        self.raised(self.depth_in_the_ground().max(0.0))
+    }
+
+    /// How far his lowest part is below the ground, or above it if this is negative.
+    fn depth_in_the_ground(&self) -> f32 {
+        let body = self.skeleton(Pos2::ZERO, 1.0);
+        let limbs = [body.near_leg, body.far_leg, body.near_arm, body.far_arm];
+        let lowest = limbs.as_flattened().iter().map(|point| point.y);
+        lowest.fold(body.head.y + HEAD_RADIUS, f32::max)
     }
 
     /// Turns the pose into points on the screen.
-    pub fn skeleton(&self, feet: Pos2, turn: f32, size: f32) -> Skeleton {
+    pub fn skeleton(&self, feet: Pos2, turn: f32) -> Skeleton {
         let place = |point: Vec2| {
             let centre = vec2(0.0, self.pivot);
             let point = centre + rotate_forwards(point - centre, self.spin);
-            pos2(feet.x + point.x * turn * size, feet.y - point.y * size)
+            pos2(feet.x + point.x * turn, feet.y - point.y)
         };
 
         let shoulder = self.hip + upwards(self.lean) * TORSO;
-        let head = shoulder + upwards(self.lean * 0.6 + self.nod) * 10.5;
-        let eye = head + rotate_forwards(vec2(3.6 * self.look, 0.8), self.nod);
+        let head = shoulder + upwards(self.lean * 0.6 + self.nod) * NECK;
+        let eye = head + rotate_forwards(vec2(4.0 * self.look, -0.5), self.nod);
 
         let arm = |arm: Arm| {
             let elbow = shoulder - upwards(-arm.shoulder) * HALF_ARM;
@@ -190,7 +237,7 @@ impl Pose {
 /// How much ground a pair of steps covers. Matching this to the speed is what
 /// keeps his feet from sliding.
 pub fn stride_length(speed: f32) -> f32 {
-    mix(36.0, 125.0, hurry(speed))
+    mix(46.0, 118.0, hurry(speed))
 }
 
 /// 0.0 for a slow walk, 1.0 for a sprint.
@@ -217,50 +264,16 @@ fn standing() -> Pose {
     }
 }
 
-/// Walking and running are one motion that changes smoothly with speed.
+/// Walking and running, as real people do it, and everything in between.
 fn striding(stride: f32, speed: f32) -> Pose {
-    let hurry = hurry(speed);
-    // The share of each step that a foot spends on the ground.
-    let on_ground = mix(0.6, 0.32, hurry);
-    let reach = on_ground * stride_length(speed) / 2.0;
-    let lift = mix(4.0, 15.0, hurry);
-
-    let foot = |phase: f32| {
-        let phase = phase.rem_euclid(1.0);
-        if phase < on_ground {
-            // On the ground: moves backwards exactly as fast as he moves forwards.
-            vec2(mix(reach, -reach, phase / on_ground), 0.0)
-        } else {
-            let swing = (phase - on_ground) / (1.0 - on_ground);
-            // The heel kicks up early and then the leg reaches forward.
-            let height = (PI * swing.powf(0.75)).sin() * lift;
-            vec2(mix(-reach, reach, smooth(swing)), height)
-        }
-    };
-
-    // A runner sinks while a foot is down, but a walker rises over it.
-    let bounce = -((stride - on_ground / 2.0) * 2.0 * TAU).cos() * mix(-0.8, 3.0, hurry);
-    let swing = ((stride - on_ground / 2.0) * TAU + PI / 2.0).cos();
-    let arm_swing = mix(0.35, 1.05, hurry);
-    let elbow = mix(0.3, 1.5, hurry);
-
-    Pose {
-        hip: vec2(0.0, mix(28.6, 27.5, hurry) + bounce),
-        lean: mix(0.05, 0.3, hurry),
-        nod: -0.1 * hurry,
-        look: 1.0,
-        near_foot: foot(stride),
-        far_foot: foot(stride + 0.5),
-        near_arm: Arm {
-            shoulder: swing * arm_swing,
-            elbow: elbow + 0.3 * swing,
-        },
-        far_arm: Arm {
-            shoulder: -swing * arm_swing,
-            elbow: elbow - 0.3 * swing,
-        },
-        ..Pose::default()
-    }
+    let mut run = recorded::RUN.at_phase(stride);
+    // The recorded runner is only jogging, so give him longer strides and more lean.
+    run.near_foot.x = 1.35 * run.near_foot.x + 3.0;
+    run.far_foot.x = 1.35 * run.far_foot.x + 3.0;
+    run.lean += 0.14;
+    let mut walk = recorded::WALK.at_phase(stride);
+    walk.lean += 0.1;
+    Pose::between(walk, run, smooth(hurry(speed) * 1.3))
 }
 
 /// Anticipation: he sinks and swings his arms back before he jumps.
@@ -314,7 +327,7 @@ fn flying(fall_speed: f32, progress: f32, trick: Option<Trick>) -> Pose {
         far_foot: vec2(-3.0, 4.0),
         near_arm: Arm {
             shoulder: -1.7 + wobble,
-            elbow: -0.2,
+            elbow: 0.2,
         },
         far_arm: Arm {
             shoulder: 1.8 + wobble,
@@ -505,7 +518,7 @@ fn ready_to_leave(progress: f32, run: &Run) -> Pose {
         far_foot: vec2(WALL_GAP - 2.0, 6.0),
         near_arm: Arm {
             shoulder: -1.5,
-            elbow: -0.2,
+            elbow: 0.2,
         },
         far_arm: arm_to(vec2(-7.0, 21.0), -0.25, vec2(WALL_GAP - 2.0, 56.0)),
         ..looking
@@ -521,6 +534,14 @@ fn over_an_edge(run: &Run, hang: Pos2, progress: f32) -> Pose {
         run.position.y - run.edge_y,
     );
     pulling_up(progress, edge)
+}
+
+/// How far he gets with pulling himself up. When he is tired he slips back halfway,
+/// hangs there for a moment, and tries again.
+pub fn struggle(progress: f32, energy: f32) -> f32 {
+    let progress = progress.clamp(0.0, 1.0);
+    let weak = smooth((0.4 - energy) / 0.25);
+    progress + 0.24 * weak * (progress * TAU).sin()
 }
 
 /// Hands on the edge, heave, one foot up, and stand.
@@ -573,12 +594,13 @@ fn rolling(progress: f32) -> Pose {
         spin: TAU * progress.min(1.0),
         ..tucked()
     }
+    .on_the_ground()
 }
 
 /// Over his hands and back onto his feet, long and stretched. `spread` opens his arms
 /// and legs like the spokes of a wheel, and `spring` throws him off the ground.
 fn wheeling(progress: f32, spread: f32, spring: f32) -> Pose {
-    let stretch = smooth((progress * PI).sin() * 2.2);
+    let stretch = smooth((progress * PI).sin() * 1.8);
     let up_in_the_air = spring * (progress * PI).sin();
     let long = Pose {
         hip: vec2(0.0, 30.0 + up_in_the_air),
@@ -600,8 +622,10 @@ fn wheeling(progress: f32, spread: f32, spring: f32) -> Pose {
     Pose {
         pivot: 37.0 + up_in_the_air,
         spin: TAU * smooth(progress) * 0.5 + PI * progress.min(1.0),
-        ..Pose::between(striding(0.1, 200.0), long, stretch)
+        ..Pose::between(striding(0.0, 200.0), long, stretch)
     }
+    .on_the_ground()
+    .raised(up_in_the_air)
 }
 
 /// Straight and narrow, arms crossed in front of the chest.
@@ -686,19 +710,7 @@ fn acting(gesture: Gesture, time: f32, seconds: f32) -> Pose {
     let stand = standing();
 
     match gesture {
-        Gesture::LookAround => {
-            // Two rhythms that never line up, squeezed so that he looks, then holds.
-            let wander = (time * 1.9).sin() + (time * 3.1 + 1.0).sin() * 0.5;
-            let look = (wander * 3.0).clamp(-1.0, 1.0);
-            let glance = Pose {
-                look,
-                nod: 0.12 * (time * 1.3).sin() - 0.08,
-                lean: stand.lean + 0.06 * look,
-                hip: stand.hip + vec2(0.8 * look, 0.0),
-                ..stand
-            };
-            Pose::between(stand, glance, presence)
-        }
+        Gesture::LookAround => recorded::WAIT.at_time(time),
         Gesture::PeekDown => {
             let peek = Pose {
                 hip: vec2(-5.0, 26.0),
@@ -716,63 +728,10 @@ fn acting(gesture: Gesture, time: f32, seconds: f32) -> Pose {
             };
             Pose::between(stand, peek, presence)
         }
-        Gesture::Stretch => {
-            let stretch = Pose {
-                hip: vec2(1.5, 29.7),
-                lean: -0.16 + 0.05 * (time * 2.0).sin(),
-                nod: -0.35,
-                near_arm: Arm {
-                    shoulder: 2.9,
-                    elbow: 0.25,
-                },
-                far_arm: Arm {
-                    shoulder: 3.1,
-                    elbow: 0.3,
-                },
-                ..stand
-            };
-            Pose::between(stand, stretch, presence)
-        }
-        Gesture::TapFoot => {
-            let tap = (time * 15.0).sin().max(0.0) * 3.5;
-            let impatient = Pose {
-                hip: vec2(-1.5, 28.3),
-                lean: -0.05,
-                near_foot: vec2(7.0, tap),
-                // Hands on his hips.
-                near_arm: Arm {
-                    shoulder: -0.75,
-                    elbow: 1.5,
-                },
-                far_arm: Arm {
-                    shoulder: -0.55,
-                    elbow: 1.4,
-                },
-                nod: 0.1 * (time * 1.7).sin(),
-                ..stand
-            };
-            Pose::between(stand, impatient, presence)
-        }
-        Gesture::Cheer => {
-            let bounce = (time * 11.0).sin().max(0.0) * 7.0;
-            let wave = 0.3 * (time * 11.0).sin();
-            let happy = Pose {
-                hip: stand.hip + vec2(0.0, bounce),
-                nod: -0.25,
-                near_foot: stand.near_foot + vec2(0.0, bounce),
-                far_foot: stand.far_foot + vec2(0.0, bounce),
-                near_arm: Arm {
-                    shoulder: 2.5 + wave,
-                    elbow: 0.3,
-                },
-                far_arm: Arm {
-                    shoulder: 3.5 - wave,
-                    elbow: -0.3,
-                },
-                ..stand
-            };
-            Pose::between(stand, happy, presence)
-        }
+        Gesture::Stretch => recorded::YAWN.at_time(time),
+        Gesture::CheckWatch => recorded::WATCH.at_time(time),
+        Gesture::Cheer => recorded::HAPPY.at_time(time),
+        Gesture::Laugh => recorded::LAUGH.at_time(time),
         Gesture::CatchBreath => {
             let bent = Pose {
                 hip: vec2(-6.0, 25.5),
@@ -809,62 +768,28 @@ fn acting(gesture: Gesture, time: f32, seconds: f32) -> Pose {
             },
             ..Pose::default()
         },
-        Gesture::SitOnEdge => Pose {
-            hip: vec2(-4.0, 3.5),
-            lean: 0.08 + 0.04 * (time * 0.9).sin(),
-            nod: 0.15 + 0.12 * (time * 0.6).sin(),
-            look: (1.5 * (time * 0.45).sin() + 1.0).clamp(-0.4, 1.0),
-            // His legs hang below the edge and swing, each in its own time.
-            near_foot: vec2(11.0 + 4.0 * (time * 2.6).sin(), -13.0),
-            far_foot: vec2(11.0 + 3.5 * (time * 2.2 + 2.0).sin(), -13.5),
-            near_arm: Arm {
-                shoulder: -0.35,
-                elbow: 0.15,
-            },
-            far_arm: Arm {
-                shoulder: 0.35,
-                elbow: 0.15,
-            },
-            ..Pose::default()
-        },
-        Gesture::Knock => {
-            let tap = knock(time);
-            let at_the_glass = Pose {
-                hip: stand.hip + vec2(0.0, -1.0),
-                lean: 0.1 + 0.03 * tap,
-                nod: 0.1 * (time * 1.3).sin(),
-                look: 0.0,
-                near_arm: Arm {
-                    shoulder: 1.1,
-                    elbow: 1.5 + 0.35 * tap,
-                },
-                // The other hand shades his eyes, to see in.
-                far_arm: Arm {
-                    shoulder: -0.6,
-                    elbow: 1.2,
-                },
-                ..stand
-            };
-            Pose::between(stand, at_the_glass, presence)
+        Gesture::SitOnEdge => {
+            // First he lets his legs swing. Later he rests his chin on his hand.
+            let later = smooth((time - 0.55 * seconds) / 0.6);
+            let dangling = recorded::DANGLE.at_time(time);
+            Pose::between(dangling, recorded::CHIN.at_time(time), later)
         }
+        Gesture::Wave => recorded::WAVE.at_time(time),
         Gesture::Nap => {
             // His head sinks slowly, then jerks up a little, and sinks again.
             let drowsy = (time / 4.3).fract().powf(0.6);
+            let hip = vec2(-6.0, 4.0);
+            let lean = 0.45;
             Pose {
-                hip: vec2(-6.0, 4.0),
-                lean: 0.45,
+                hip,
+                lean,
                 nod: 0.3 + 0.45 * drowsy * smooth(time / 2.0),
                 look: 1.0,
                 near_foot: vec2(8.0, 0.0),
                 far_foot: vec2(5.0, 0.0),
-                near_arm: Arm {
-                    shoulder: 0.8,
-                    elbow: 0.5,
-                },
-                far_arm: Arm {
-                    shoulder: 0.9,
-                    elbow: 0.5,
-                },
+                // Both hands rest on his knees.
+                near_arm: arm_to(hip, lean, vec2(9.0, 13.0)),
+                far_arm: arm_to(hip, lean, vec2(7.0, 12.0)),
                 ..Pose::default()
             }
         }
@@ -875,9 +800,13 @@ fn acting(gesture: Gesture, time: f32, seconds: f32) -> Pose {
 /// points straight at it.
 fn arm_to(hip: Vec2, lean: f32, hand: Vec2) -> Arm {
     let shoulder = hip + upwards(lean) * TORSO;
-    let arm = hand - shoulder;
+    arm_from_shoulder(hand - shoulder)
+}
+
+/// The same, for a hand that is measured from the shoulder.
+pub fn arm_from_shoulder(arm: Vec2) -> Arm {
     let direction = arm.x.atan2(-arm.y);
-    let bend = (arm.length() / (2.0 * HALF_ARM)).min(1.0).acos();
+    let bend = (arm.length() / (2.0 * HALF_ARM)).clamp(0.3, 1.0).acos();
     Arm {
         shoulder: direction - bend,
         elbow: 2.0 * bend,

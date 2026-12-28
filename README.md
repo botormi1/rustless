@@ -24,6 +24,7 @@ Every hero needs a training montage.
 - Fire a grappling hook in mid-air and swing, but only on special occasions
 - Crawl through a low gap with what little dignity he has left
 - Run out of breath, sit down, and occasionally take a nap
+- Check the time, laugh at his own luck, and now and then wave at you
 
 He is as good as a human can be, and not one bit better. He weighs every drop before
 he takes it, and his ankles are grateful. He is restless, not tireless. We've all
@@ -31,9 +32,10 @@ been there.
 
 ## Things Run can't do
 
-- **Loop.** Nothing here is a recorded animation. He gets restless, tired and out of
-  breath, he makes his own plans, and his body works out how to follow them. We don't
-  know what he'll do next either.
+- **Follow a script.** He gets restless, tired and out of breath, and he makes his own
+  plans. How he runs, waves and yawns he learned from recordings of real people. The
+  climbing, jumping and flipping he works out on the spot. We don't know what he'll
+  do next either.
 - **Snoop.** He never looks at your screen, takes screenshots or goes online. One day
   he'll climb your real windows, and even then he'll only need to know where their
   edges are. What's inside is your business.
@@ -71,7 +73,7 @@ He lives on macOS. A holiday home on Windows is planned.
 | `src/run.rs` | His body, doing its best to carry out those plans |
 | `src/pose.rs` | Where his knees go |
 | `src/scarf.rs` | The scarf. It has its own file. It earned it |
-| `src/touch.rs` | Edges that give under him, and the ink he leaves flying |
+| `src/recorded.rs` | How real people run, wave and yawn, from the files in `src/moves` |
 | `src/draw.rs` | Paints everything |
 
 New here? Start with `src/main.rs`, then read `src/mind.rs`.
@@ -85,4 +87,12 @@ None of this works yet, but Run has been told, and he is stretching.
 - Things to collect, and things to fight
 - Appearing when you leave your desk, and acting innocent when you return
 
-*The screen in the GIF is made up. Run's moves are not.*
+## Thank you
+
+To the real people who ran, waved and yawned for Run, and to Carnegie Mellon University
+for sharing it:
+
+> The data used in this project was obtained from mocap.cs.cmu.edu. The database was
+> created with funding from NSF EIA-0196217.
+
+*The screen in the GIF is made up. What Run does on it is not.*

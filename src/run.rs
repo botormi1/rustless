@@ -2,10 +2,11 @@
 
 use crate::mind::{Gesture, Leap, Mind, Step, Trick, length_of};
 use crate::parkour::Landing;
-use crate::pose::{CLIMB_STRIDE, CRAWL_STRIDE, Pose, Skeleton, smooth as ease, stride_length};
+use crate::pose::{
+    CLIMB_STRIDE, CRAWL_STRIDE, Pose, Skeleton, smooth as ease, stride_length, struggle,
+};
 use crate::rope::{GRIP_HEIGHT, Swing};
 use crate::scarf::Scarf;
-use crate::touch::Touch;
 use crate::world::{
     CRAWLING_ROOM, GRAVITY, HAND_HEIGHT, STANDING_ROOM, Surface, WALL_GAP, World, launch,
     random_between, time_to_fall,
@@ -102,6 +103,8 @@ pub struct Run {
     pub low: f32,
     /// 1.0 when even crawling is too tall, and he has to squeeze through.
     pub flat: f32,
+    /// Under a low ceiling: 0.0 when he crawls, 1.0 when he is fast enough to slide.
+    pub slide: f32,
     /// How far he looks up (or down, below 0.0) at what comes next.
     pub gaze: f32,
     /// The angle of the rope while he swings.
@@ -121,7 +124,6 @@ pub struct Run {
     pub eyes_closed: bool,
     pub mind: Mind,
     pub scarf: Scarf,
-    pub touch: Touch,
     plan: VecDeque<Step>,
     next_blink: f32,
     pose: Pose,
@@ -142,6 +144,7 @@ impl Run {
             wall_below: 0.0,
             low: 0.0,
             flat: 0.0,
+            slide: 0.0,
             gaze: 0.0,
             rope_angle: 0.0,
             rope: None,
@@ -155,7 +158,6 @@ impl Run {
             eyes_closed: false,
             mind: Mind::new(world, 0, position, style),
             scarf: Scarf::new(position - vec2(0.0, 50.0)),
-            touch: Touch::default(),
             plan: VecDeque::new(),
             next_blink: 2.0,
             pose: Pose::default(),
@@ -184,7 +186,6 @@ impl Run {
         self.update_rope(dt);
         self.update_low(dt, world);
         self.update_gaze(dt);
-        self.touch.update(dt);
         self.update_feelings(dt);
         self.update_details(dt, speed_before);
         self.update_pose(dt);
@@ -200,37 +201,24 @@ impl Run {
         };
         // The knot is at the back of his neck, so the scarf hangs behind him.
         let body = self.skeleton();
-        let knot = body.neck - body.ahead * 4.5 * self.closeness();
+        let knot = body.neck - body.ahead * 4.5;
         self.scarf.update(dt, knot, floor);
     }
 
     pub fn skeleton(&self) -> Skeleton {
-        let feet = self.position + self.touch.give();
-        self.pose
-            .skeleton(feet, self.visible_turn(), self.closeness())
+        self.pose.skeleton(self.position, self.visible_turn())
     }
 
     /// Which way he faces, from 1.0 (right) to -1.0 (left), also in the middle of a twist.
     pub fn visible_turn(&self) -> f32 {
-        match self.action {
+        let turn = match self.action {
             Action::Fly { leap, seconds } if leap.trick == Some(Trick::Twist) => {
                 self.turn * (TAU * ease(self.action_time / seconds)).cos()
             }
             _ => self.turn,
-        }
-    }
-
-    /// How big he looks. He only gets bigger when he comes up to the glass.
-    pub fn closeness(&self) -> f32 {
-        let Action::Act(Gesture::Knock, seconds) = self.action else {
-            return 1.0;
         };
-        let time = self.action_time;
-        1.0 + 0.9 * ease(time / 0.6) * ease((seconds - time) / 0.45)
-    }
-
-    pub fn faces_us(&self) -> bool {
-        self.pose.look.abs() < 0.45
+        // Seen from the front he would be as thin as paper, so that moment is short.
+        turn.signum() * turn.abs().sqrt()
     }
 
     /// Continues the current action. Returns true when it is finished.
@@ -266,7 +254,8 @@ impl Run {
                 there
             }
             Action::PullUp { to, from, seconds } => {
-                self.pull_up(world, to, from, self.action_time / seconds)
+                let progress = struggle(self.action_time / seconds, self.mind.energy);
+                self.pull_up(world, to, from, progress)
             }
             Action::FlyToRope { swing, leap } => {
                 self.velocity.y += GRAVITY * dt;
@@ -278,7 +267,6 @@ impl Run {
                 });
                 if progress >= 1.0 {
                     self.rope_angle = swing.start_angle;
-                    self.touch.splash(swing.hook, 0.0, 0.3);
                     self.start(Action::Swing { swing, leap });
                 }
                 false
@@ -289,11 +277,6 @@ impl Run {
             }
             Action::Trick { seconds, .. } => {
                 self.position.x += self.velocity.x * dt;
-                // Halfway round, his hands or his back push off the ground.
-                let halfway = seconds / 2.0;
-                if self.action_time >= halfway && self.action_time - dt < halfway {
-                    self.press_floor(world, 130.0);
-                }
                 self.action_time >= seconds
             }
             Action::LowerDown { to, hang, seconds } => {
@@ -303,6 +286,7 @@ impl Run {
                 if progress >= 1.0 {
                     self.perch = to;
                     self.on_wall = true;
+                    self.wall_below = self.wall_bottom(world) - self.position.y;
                 }
                 progress >= 1.0
             }
@@ -374,7 +358,6 @@ impl Run {
                     from: self.position,
                     seconds,
                 });
-                self.press_corner(world, to);
             }
             Step::LowerDown { to, hang } => {
                 self.edge_y = self.position.y;
@@ -384,7 +367,6 @@ impl Run {
                     hang,
                     seconds: 0.95 - 0.45 * self.mind.energy,
                 });
-                self.press_corner(world, self.perch);
             }
             Step::LetGo(leap) => {
                 self.on_wall = false;
@@ -401,7 +383,6 @@ impl Run {
             }
             Step::Trick(trick) => return self.start_trick(world, trick),
             Step::TakeFlag => {
-                self.touch.splash(self.mind.flag, self.facing, 0.8);
                 self.mind.take_flag();
                 return false;
             }
@@ -411,17 +392,10 @@ impl Run {
     }
 
     fn start(&mut self, action: Action) {
-        // An edge that he leaves behind springs back.
-        if !matches!(
-            action,
-            Action::Land { .. } | Action::Trick { .. } | Action::Stand { .. }
-        ) {
-            self.touch.release();
-        }
         self.action = action;
         self.action_time = 0.0;
         // Keep the difference between the old pose and the new one, and let it fade.
-        self.leftover = self.pose.plus(Pose::of(self), -1.0);
+        self.leftover = self.pose.minus(Pose::of(self));
         // A whole turn looks the same as no turn, so don't unwind it after a roll.
         self.leftover.spin -= TAU * (self.leftover.spin / TAU).round();
     }
@@ -493,12 +467,6 @@ impl Run {
     }
 
     fn take_off(&mut self, world: &World, mut leap: Leap) {
-        if self.on_wall {
-            // A kick against the wall sends him off.
-            self.press_wall(world, 160.0);
-        } else {
-            self.touch.splash(self.position, -self.facing, 0.2);
-        }
         self.face_landing(world, leap);
         self.on_wall = false;
         self.grabs_next = !world.perches[leap.to].is_top();
@@ -532,50 +500,20 @@ impl Run {
         self.velocity.y = 0.0;
         if world.perches[leap.to].is_top() {
             self.arrive_on(leap.to);
-            self.press_floor(world, impact);
             self.land(world, leap.landing, impact);
         } else {
             self.grab(world, leap.to, leap.land);
         }
     }
 
-    /// The edge under his feet gives when he lands on it, and ink flies off.
-    fn press_floor(&mut self, world: &World, impact: f32) {
-        let top = &world.perches[self.perch];
-        let ends = [top.first.x - 4.0, top.last.x + 4.0];
-        self.touch
-            .press(self.position, vec2(0.0, 1.0), ends, impact, 0.0);
-        let direction = self.velocity.x / 290.0;
-        self.touch
-            .splash(self.position, direction, (impact / 400.0).min(1.0));
-    }
-
-    /// The corner sags for as long as his weight hangs from it.
-    fn press_corner(&mut self, world: &World, top: usize) {
-        let top = &world.perches[top];
-        let ends = [top.first.x - 4.0, top.last.x + 4.0];
-        let corner = if self.facing > 0.0 { ends[0] } else { ends[1] };
-        let place = pos2(corner, top.first.y);
-        self.touch.press(place, vec2(0.0, 1.0), ends, 60.0, 3.0);
-    }
-
-    /// The side he grabs gives as well, and then springs back.
-    fn press_wall(&mut self, world: &World, speed: f32) {
-        let hands = self.position + vec2(self.facing * WALL_GAP, 4.0 - HAND_HEIGHT);
-        let inside = hands + vec2(self.facing * 3.0, 2.0);
-        let wall = world.boxes.iter().find(|b| b.contains(inside));
-        let ends = wall.map_or([0.0, world.size.y], |b| [b.top(), b.bottom()]);
-        self.touch
-            .press(hands, vec2(self.facing, 0.0), ends, speed, 0.0);
-        self.touch.splash(hands, -self.facing, 0.3);
-    }
-
     /// Holds on to a wall, and carries on from there.
     fn grab(&mut self, world: &World, wall: usize, place: Pos2) {
         self.position = place;
-        self.press_wall(world, self.velocity.length().clamp(90.0, 300.0));
         self.velocity = Vec2::ZERO;
         self.on_wall = true;
+        self.wall_below = self.wall_bottom(world) - self.position.y;
+        // Both hands are high at this moment of a climb, just like when he catches hold.
+        self.stride = 0.35;
         self.arrive_on(wall);
         self.start_next_step(world);
     }
@@ -630,12 +568,8 @@ impl Run {
         self.low = approach(self.low, wanted, 4.0 * dt);
         let too_tight = ((CRAWLING_ROOM - room) / 8.0).clamp(0.0, 1.0) * wanted;
         self.flat = approach(self.flat, too_tight, 4.0 * dt);
-
-        // Sliding scrapes a little ink off the floor.
-        let slides = self.low > 0.6 && self.velocity.x.abs() > 110.0;
-        if slides && fastrand::f32() < 14.0 * dt {
-            self.touch.splash(self.position, self.facing, 0.1);
-        }
+        let fast_enough = ((self.velocity.x.abs() - 75.0) / 50.0).clamp(0.0, 1.0);
+        self.slide = approach(self.slide, fast_enough, 5.0 * dt);
     }
 
     /// He looks at the next target before he has finished this move. That replaces
@@ -771,7 +705,7 @@ impl Run {
 
         // In the air his whole body has to turn, which takes a little longer.
         let in_the_air = matches!(self.action, Action::Fly { .. });
-        let turning_speed = if in_the_air { 7.5 } else { 13.0 };
+        let turning_speed = if in_the_air { 11.0 } else { 13.0 };
         self.turn = approach(self.turn, self.facing, turning_speed * dt);
 
         let on_foot = matches!(self.action, Action::Move { .. } | Action::Stand { .. });
@@ -793,8 +727,21 @@ impl Run {
     }
 
     fn update_pose(&mut self, dt: f32) {
-        self.leftover = self.leftover.plus(self.leftover, -fade(13.0, dt));
+        self.leftover = self.leftover.plus(self.leftover, -fade(11.0, dt));
         self.pose = Pose::of(self).plus(self.leftover, 1.0);
+        // When one pose flows into another, a foot could dip into the floor.
+        let on_the_floor = match self.action {
+            Action::Act(gesture, _) => gesture != Gesture::SitOnEdge,
+            Action::Stand { .. }
+            | Action::Move { .. }
+            | Action::WindUp { .. }
+            | Action::Land { .. }
+            | Action::Trick { .. } => !self.on_wall,
+            _ => false,
+        };
+        if on_the_floor {
+            self.pose = self.pose.out_of_the_ground();
+        }
     }
 }
 
@@ -812,6 +759,25 @@ fn fade(speed: f32, dt: f32) -> f32 {
 mod tests {
     use super::*;
 
+    /// Whatever he does, he must look like a body and not like a bundle of sticks.
+    fn check_body(run: &Run) {
+        // Look at the pose from the side, where nothing is made narrower.
+        let body = run.pose.skeleton(Pos2::ZERO, 1.0);
+        for (limb, half, bends) in [
+            (body.near_leg, 15.0, 1.0),
+            (body.far_leg, 15.0, 1.0),
+            (body.near_arm, 12.5, -1.0),
+            (body.far_arm, 12.5, -1.0),
+        ] {
+            let (upper, lower) = (limb[1] - limb[0], limb[2] - limb[1]);
+            let stretch = (upper.length() - half).abs() + (lower.length() - half).abs();
+            assert!(stretch < 0.5, "a limb is {stretch} too long or too short");
+            // Knees bend backwards and elbows bend forwards.
+            let bend = (upper.x * lower.y - upper.y * lower.x) / (half * half) * bends;
+            assert!(bend > -0.45, "a joint bends {bend} the wrong way");
+        }
+    }
+
     /// Lets Run live for half an hour, much faster than real time.
     #[test]
     fn a_long_life_is_varied_and_stays_in_the_world() {
@@ -828,6 +794,8 @@ mod tests {
             assert!(run.position.y > 0.0 && run.position.y < world.size.y);
             longest = run.scarf.longest_link().max(longest);
             assert!(run.velocity.y < 480.0, "falling this fast would hurt");
+
+            check_body(&run);
 
             visited[run.perch] = true;
             frames += 1;

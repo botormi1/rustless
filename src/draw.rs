@@ -4,8 +4,8 @@
 //! windows, and pink for his scarf and for the flag that he is after.
 
 use crate::mind::Gesture;
+use crate::pose::HEAD_RADIUS;
 use crate::run::{Action, Run};
-use crate::touch::Touch;
 use crate::world::World;
 use eframe::egui::{Color32, Painter, Pos2, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 
@@ -26,13 +26,11 @@ pub const SCALE: f32 = 0.5;
 /// Paints in Run's own units, and shrinks everything to the size of the screen.
 struct Brush<'a> {
     painter: &'a Painter,
-    /// Lines get thicker when he comes closer to the glass.
-    closeness: f32,
 }
 
 impl Brush<'_> {
     fn dot(&self, centre: Pos2, width: f32, color: Color32) {
-        let radius = width / 2.0 * self.closeness * SCALE;
+        let radius = width / 2.0 * SCALE;
         self.painter.circle_filled(centre * SCALE, radius, color);
     }
 
@@ -48,11 +46,11 @@ impl Brush<'_> {
     fn stroke(&self, points: &[Pos2], widths: &[f32], color: Color32) {
         for i in 1..points.len() {
             let (from, to) = (points[i - 1], points[i]);
-            // The dots below are enough for points in the same place.
-            if from.distance(to) < 0.2 {
+            // The dots below are enough for points this close. Shorter pieces get spikes.
+            if from.distance(to) < 1.2 {
                 continue;
             }
-            let side = (to - from).normalized().rot90() * self.closeness / 2.0;
+            let side = (to - from).normalized().rot90() / 2.0;
             let (start, end) = (side * widths[i - 1], side * widths[i]);
             self.shape(&[from + start, to + end, to - end, from - start], color);
         }
@@ -83,43 +81,16 @@ pub fn scene(painter: &Painter, world: &World, run: &Run) {
         let ends = [pos2(*x, 0.0) * SCALE, pos2(*x, world.size.y) * SCALE];
         painter.line_segment(ends, Stroke::new(1.0, LINE));
     }
-    let brush = Brush {
-        painter,
-        closeness: 1.0,
-    };
+    let brush = Brush { painter };
     flag(&brush, run.mind.flag, run.breath);
-    marks(&brush, &run.touch);
     if let Some(rope) = run.rope {
+        // Pink like his scarf, so that nobody takes it for a very long arm.
         let hand = run.skeleton().near_arm[2];
         let end = hand + (rope.hook - hand) * rope.flown;
-        brush.edged_stroke(&[hand, end], &[1.6, 1.6], INK);
-        brush.edged_stroke(&[end, end], &[6.0, 6.0], INK);
+        brush.edged_stroke(&[hand, end], &[1.8, 1.8], PINK);
+        brush.edged_stroke(&[end, end], &[5.0, 5.0], DEEP_PINK);
     }
-    let brush = Brush {
-        painter,
-        closeness: run.closeness(),
-    };
     figure(&brush, run);
-}
-
-/// The desktop's answer to him: edges that give, and flying drops of ink.
-fn marks(brush: &Brush, touch: &Touch) {
-    for edge in &touch.edges {
-        let line = edge.line();
-        // Thickest in the middle, like one stroke with a full brush.
-        let middle = (line.len() - 1) as f32 / 2.0;
-        let width = |i: usize| 4.0 - 3.0 * (i as f32 / middle - 1.0).abs();
-        let widths: Vec<f32> = (0..line.len()).map(width).collect();
-        // `stroke` overlaps itself, so fade the width instead of the colour.
-        let widths: Vec<f32> = widths.iter().map(|w| w * edge.visibility()).collect();
-        if edge.visibility() > 0.2 {
-            brush.edged_stroke(&line, &widths, INK);
-        }
-    }
-    for drop in &touch.drops {
-        brush.dot(drop.place, 2.0 * drop.radius() + 1.4, PALE);
-        brush.dot(drop.place, 2.0 * drop.radius(), INK);
-    }
 }
 
 /// A small pink flag marks the place he is trying to reach.
@@ -142,102 +113,132 @@ fn figure(brush: &Brush, run: &Run) {
     let ahead = body.ahead;
     let up = vec2(ahead.y, -ahead.x) * run.visible_turn().signum();
 
-    let waist = body.hip + (body.neck - body.hip) * 0.45;
-    let near = brush.closeness;
-    let far_shoe = shoe(body.far_leg, run.visible_turn() * near);
-    let near_shoe = shoe(body.near_leg, run.visible_turn() * near);
-    // Full at the shoulder or hip, thin at the wrist or ankle.
+    // Broad shoulders and a narrow waist, because he trains every day.
+    let chest = body.neck + (body.hip - body.neck) * 0.25;
+    let waist = body.neck + (body.hip - body.neck) * 0.7;
+    let far_shoe = shoe(body.far_leg, run.visible_turn());
+    let near_shoe = shoe(body.near_leg, run.visible_turn());
     let strokes: [(&[Pos2], &[f32], Color32); 6] = [
-        (&body.far_arm, &[4.6, 4.2, 2.6], FAR_INK),
-        (&body.far_leg, &[7.0, 5.0, 3.2], FAR_INK),
-        (&far_shoe, &[3.6, 1.6], FAR_INK),
-        (&body.near_leg, &[8.0, 5.6, 3.4], INK),
-        (&near_shoe, &[4.0, 1.6], INK),
-        (&[body.neck, waist, body.hip], &[9.0, 7.0, 7.6], INK),
+        (&body.far_arm, &[4.8, 4.2, 3.6], FAR_INK),
+        (&body.far_leg, &[7.0, 5.4, 4.2], FAR_INK),
+        (&far_shoe, &[4.4, 3.2], FAR_INK),
+        (&body.near_leg, &[7.6, 5.8, 4.4], INK),
+        (&near_shoe, &[4.8, 3.4], INK),
+        (&[chest, waist, body.hip], &[11.0, 7.4, 7.6], INK),
     ];
-    let near_arm = [5.4, 4.6, 3.0];
+    let near_arm = [5.4, 4.6, 4.0];
+    let head = 2.0 * HEAD_RADIUS;
 
     // All the pale edges go first, so that no part of him is cut up by them.
+    scarf_edge(brush, &run.scarf.points);
     for (points, widths, _) in strokes {
         brush.pale_edge(points, widths);
     }
     brush.pale_edge(&body.near_arm, &near_arm);
-    let hair = hair(run, body.head, ahead * near, up * near);
+    let hair = hair(run, body.head, ahead, up);
     for tuft in &hair {
-        brush.pale_edge(tuft, &[6.0, 4.0, 1.0]);
+        brush.pale_edge(tuft, &HAIR);
     }
-    brush.dot(body.head, 18.0 + OUTLINE, PALE);
-    scarf_edge(brush, &run.scarf.points);
+    brush.dot(body.head, head + OUTLINE, PALE);
 
     scarf(brush, &run.scarf.points);
     for (points, widths, color) in strokes {
         brush.stroke(points, widths, color);
     }
-    brush.dot(body.head, 18.0, INK);
+    brush.dot(body.head, head, INK);
     for tuft in &hair {
-        brush.stroke(tuft, &[6.0, 4.0, 1.0], INK);
+        brush.stroke(tuft, &HAIR, INK);
     }
     // The knot goes around his neck, over the end of the scarf.
-    let knot = [
-        body.neck - ahead * 3.4 * near,
-        body.neck + ahead * 3.4 * near,
-    ];
+    let knot = [body.neck - ahead * 3.6, body.neck + ahead * 3.6];
     brush.stroke(&knot, &[6.4, 6.4], PINK);
+    // A thin line of light keeps the arm apart from the body it swings across.
+    brush.stroke(&body.near_arm, &near_arm.map(|width| width + 1.4), FAR_INK);
     brush.stroke(&body.near_arm, &near_arm, INK);
-    eyes(brush, run, body.eye, ahead);
-    if let Action::Act(Gesture::Knock, _) = run.action {
-        knocks(brush, body.near_arm[2], run.action_time);
-    }
+    eyes(
+        brush,
+        body.eye,
+        ahead * run.visible_turn().abs(),
+        up,
+        Mood::of(run),
+    );
 }
 
-/// A pointed foot, a short stroke forwards from the ankle.
+/// A small foot, a short stroke forwards from the ankle.
 fn shoe(leg: [Pos2; 3], turn: f32) -> [Pos2; 2] {
     let shin = (leg[2] - leg[1]).normalized();
-    [leg[2], leg[2] + shin.rot90() * -6.0 * turn]
+    [leg[2], leg[2] + shin.rot90() * 5.0 * turn]
 }
 
-/// Three strokes of hair. They stream back with his speed, like the scarf.
+/// How wide a tuft of hair is, from its root to its tip.
+const HAIR: [f32; 3] = [7.0, 4.6, 1.0];
+
+/// Three tufts of hair. They stream back with his speed, like the scarf.
 fn hair(run: &Run, head: Pos2, ahead: Vec2, up: Vec2) -> [[Pos2; 3]; 3] {
-    let wind = -run.velocity / 290.0 * 4.0;
+    let wind = -run.velocity / 290.0 * 3.0;
     let bob = (run.stride * std::f32::consts::TAU * 2.0).sin();
     [0.0, 1.0, 2.0].map(|i| {
-        let root = head + up * (6.0 - 2.5 * i) - ahead * (2.0 + 1.5 * i);
-        let tip = root - ahead * (8.5 - i) + up * (4.5 - 3.0 * i + bob) + wind;
-        let middle = root + (tip - root) * 0.5 + up * 1.6;
+        let root = head + up * (7.0 - 3.0 * i) - ahead * (2.0 + 1.8 * i);
+        let tip = root - ahead * (9.0 - i) + up * (4.0 - 3.0 * i + bob) + wind;
+        let middle = root + (tip - root) * 0.5 + up * 1.4;
         [root, middle, tip]
     })
 }
 
-/// Narrow and determined, but both eyes show when he looks at you.
-fn eyes(brush: &Brush, run: &Run, eye: Pos2, ahead: Vec2) {
-    let height = if run.eyes_closed { 1.2 } else { 3.4 };
-    let apart = if run.faces_us() { 2.9 } else { 0.0 };
+/// His eyes are the only face he has, so they have to say it all.
+#[derive(Clone, Copy, PartialEq)]
+enum Mood {
+    Calm,
+    /// Narrow eyes for hard work.
+    Keen,
+    /// Wide eyes for a deep drop.
+    Startled,
+    Tired,
+    /// Eyes shut with joy, like two little arches.
+    Happy,
+    Asleep,
+}
+
+impl Mood {
+    fn of(run: &Run) -> Mood {
+        match run.action {
+            Action::Act(Gesture::Cheer | Gesture::Laugh | Gesture::Wave, _) => Mood::Happy,
+            _ if run.eyes_closed => Mood::Asleep,
+            Action::Fly { .. } if run.velocity.y > 330.0 => Mood::Startled,
+            _ if run.mind.energy < 0.3 => Mood::Tired,
+            Action::PullUp { .. } | Action::WindUp { .. } | Action::Climb { .. } => Mood::Keen,
+            _ => Mood::Calm,
+        }
+    }
+}
+
+fn eyes(brush: &Brush, middle: Pos2, ahead: Vec2, up: Vec2, mood: Mood) {
+    let height = match mood {
+        Mood::Calm => 3.0,
+        Mood::Keen => 1.4,
+        Mood::Startled => 4.6,
+        Mood::Tired => 0.8,
+        Mood::Happy | Mood::Asleep => 0.0,
+    };
     for side in [-1.0, 1.0] {
-        let centre = eye + ahead * apart * side * brush.closeness;
-        let half = ahead * 1.0 * brush.closeness;
-        brush.stroke(&[centre - half, centre + half], &[height, height], PALE);
+        let centre = middle + ahead * 2.7 * side;
+        match mood {
+            Mood::Happy => {
+                let corner = |way: f32| centre + ahead * 1.7 * way - up * 0.8;
+                let arch = [corner(-1.0), centre + up * 1.2, corner(1.0)];
+                brush.stroke(&arch, &[1.5, 1.5, 1.5], PALE);
+            }
+            Mood::Asleep => {
+                let lid = [centre - ahead * 1.5, centre + ahead * 1.5];
+                brush.stroke(&lid, &[1.3, 1.3], PALE);
+            }
+            _ => {
+                // Heavy lids come down from above, so tired eyes sit lower.
+                let low = centre - up * 1.5;
+                brush.stroke(&[low, low + up * height], &[2.8, 2.8], PALE);
+            }
+        }
     }
-}
-
-/// Little lines around his fist when he knocks on the glass.
-fn knocks(brush: &Brush, fist: Pos2, time: f32) {
-    if knock(time) < 0.5 {
-        return;
-    }
-    for angle in [-2.4_f32, -1.57, -0.74] {
-        let way = Vec2::angled(angle) * brush.closeness;
-        let tick = [fist + way * 6.0, fist + way * 11.0];
-        brush.edged_stroke(&tick, &[1.8, 1.0], INK);
-    }
-}
-
-/// 1.0 when his fist hits the glass: three quick knocks, a pause, and again.
-pub fn knock(time: f32) -> f32 {
-    let beat = (time - 0.7).rem_euclid(1.5);
-    if time < 0.7 || beat > 0.66 {
-        return 0.0;
-    }
-    (beat / 0.22 * std::f32::consts::PI).sin().abs()
 }
 
 /// Narrow at the neck, full in the middle, and a thin tail.
@@ -259,4 +260,18 @@ fn scarf(brush: &Brush, points: &[Pos2]) {
     // The last bit is darker, as if the brush had dipped there first.
     let tail = points.len() - 3;
     brush.stroke(&points[tail..], &widths[tail..], DEEP_PINK);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn his_toes_point_the_way_he_goes() {
+        let standing = [pos2(0.0, 0.0), pos2(1.0, 15.0), pos2(0.0, 30.0)];
+        for turn in [-1.0, 1.0] {
+            let [ankle, toes] = shoe(standing, turn);
+            assert!((toes.x - ankle.x) * turn > 3.0);
+        }
+    }
 }
