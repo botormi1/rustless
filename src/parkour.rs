@@ -24,6 +24,8 @@ pub enum Landing {
     Stick,
 }
 
+/// A gap that is worth a swing, about nine metres.
+const WIDE_GAP: f32 = 340.0;
 /// Shorter flights than this leave no time for a trick.
 pub const TIME_FOR_A_TRICK: f32 = 0.38;
 
@@ -69,6 +71,7 @@ pub fn find_route(
     let mut price = vec![f32::INFINITY; count];
     let mut arrived_by: Vec<Option<(usize, Link)>> = vec![None; count];
     let mut pull_ups = vec![condition.pull_ups; count];
+    let mut has_swung = vec![false; count];
     let mut done = vec![false; count];
     price[start] = 0.0;
 
@@ -91,7 +94,12 @@ pub fn find_route(
                     _ => 40.0,
                 };
             }
+            let swings = matches!(link.way, Way::Swing(_));
+            if swings && has_swung[here] {
+                total += 30.0; // Once is a treat. Twice in a row is a habit.
+            }
             if total < price[link.to] {
+                has_swung[link.to] = has_swung[here] || swings;
                 pull_ups[link.to] = in_a_row;
                 price[link.to] = total;
                 arrived_by[link.to] = Some((here, *link));
@@ -108,7 +116,10 @@ pub fn find_route(
         here = before;
     }
     links.reverse();
-    let boredom = price[goal] / (links.len() as f32 + 1.0);
+    let mut boredom = price[goal] / (links.len() as f32 + 1.0);
+    if condition.wants_rope && has_swung[goal] {
+        boredom -= 0.25; // A good swing makes a whole route more fun.
+    }
     Some(Route { links, boredom })
 }
 
@@ -152,7 +163,13 @@ fn move_price(link: &Link, him: Condition) -> f32 {
         Way::LetGo => 0.6 + drop_price(link) * (1.0 + tired),
         Way::PullUp => 1.4 + 1.5 * tired,
         Way::LowerDown => 1.0,
-        Way::Swing(_) if him.wants_rope => 1.0 + 3.0 * tired,
+        Way::Swing(_) if him.wants_rope => {
+            // The rope is for flying across a wide gap, and never for getting up.
+            let across = (link.arrive.x - link.leave.x).abs();
+            let small_gap = (1.0 - across / WIDE_GAP).max(0.0);
+            let climbs = link.arrive.y < link.leave.y;
+            2.0 * tired + 2.5 * small_gap + if climbs { 30.0 } else { 0.0 }
+        }
         Way::Swing(_) => 30.0,
     };
     // The freer his style, the more a whim can win over the shortest way.

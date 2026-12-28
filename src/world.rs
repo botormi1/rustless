@@ -572,14 +572,14 @@ impl World {
         })
     }
 
-    /// Can he swing without bumping into a box? He pulls his legs up on the way.
+    /// Can he swing without bumping into a box, or dragging his feet over one?
     fn can_swing(&self, swing: &Swing) -> bool {
         const STEPS: usize = 24;
         (1..=STEPS).all(|step| {
             let part = step as f32 / STEPS as f32;
             let angle = swing.start_angle + part * (swing.release_angle - swing.start_angle);
             let hands = swing.hands_at(angle);
-            !self.hits_body(hands + vec2(0.0, 44.0), 44.0, 5.0)
+            !self.hits_body(hands + vec2(0.0, GRIP_HEIGHT), GRIP_HEIGHT, 5.0)
         })
     }
 }

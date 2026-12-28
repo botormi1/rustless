@@ -146,7 +146,8 @@ pub struct Mind {
     pub style: f32,
     /// He never does the same trick twice in a row.
     last_trick: Trick,
-    last_swing: f32,
+    /// He doesn't think of the rope again before this moment.
+    next_swing: f32,
     /// When he last did a trick or a swing.
     last_fun: f32,
     pull_ups: u32,
@@ -169,7 +170,7 @@ impl Mind {
             breathless: 0.0,
             style,
             last_trick: Trick::Roll,
-            last_swing: -20.0,
+            next_swing: 20.0,
             last_fun: 0.0,
             pull_ups: 0,
             last_wave: -60.0,
@@ -211,7 +212,7 @@ impl Mind {
         Condition {
             energy: self.energy,
             style: self.style,
-            wants_rope: self.clock - self.last_swing > 50.0,
+            wants_rope: self.clock > self.next_swing,
             itch: ((self.clock - self.last_fun - 3.0) / 6.0).clamp(0.0, 1.0),
             pull_ups: self.pull_ups,
         }
@@ -409,7 +410,7 @@ impl Mind {
                 });
             }
             Way::Swing(swing) => {
-                self.last_swing = self.clock;
+                self.next_swing = self.clock + random_between(12.0, 40.0);
                 self.last_fun = self.clock;
                 leap.trick = self.pick_trick(&TRICKS_IN_THE_AIR, 1.0);
                 plan.push(Step::Swing(swing, leap));
