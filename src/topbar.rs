@@ -5,12 +5,14 @@
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-/// How long nobody may touch the computer before he comes out, in seconds.
-const WAITS: [(&str, f32); 4] = [
+/// How long nobody may touch the computer before he comes out, in seconds. With no wait
+/// at all he never hides, so he can be filmed.
+const WAITS: [(&str, f32); 5] = [
     ("After 3 seconds (for testing)", 3.0),
     ("After 1 minute", 60.0),
     ("After 2 minutes", 120.0),
     ("After 5 minutes", 300.0),
+    ("Always, even while you work", 0.0),
 ];
 
 /// The icon is a square with this many dots on each side.

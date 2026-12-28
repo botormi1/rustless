@@ -132,7 +132,8 @@ impl eframe::App for App {
         }
 
         // He is only out while nobody touches the mouse or the keyboard. One touch, and
-        // the count starts at zero again. If the system can't tell, he stays hidden.
+        // the count starts at zero again. If the system can't tell, he stays hidden. When
+        // he may always be out, there is nothing to wait for.
         let still_for = get_idle_time().map_or(0.0, |time| time.as_secs_f32());
         let wait = self.top_bar.wait - still_for;
         if wait > 0.0 {

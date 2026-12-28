@@ -63,6 +63,9 @@ Then take your hands off the mouse and the keyboard. Run only comes out when he 
 you have left, and one touch makes him vanish. For now he waits 3 seconds. Click the
 little runner in the top bar to make him more patient, or to send him home.
 
+Want to film him? Choose "Always, even while you work" in the same menu. He stays out,
+and your clicks go straight through him.
+
 Want to see the course from the picture? Send him to practice:
 
 ```bash
