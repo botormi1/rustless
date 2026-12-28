@@ -1,11 +1,13 @@
 //! Rustless: a small, restless character with a life of his own.
 //!
 //! This file opens the window and keeps time. The rest is split up like this:
-//! `world` is where he lives, `mind` decides, `run` is his body, `pose` works out
+//! `world` is where he lives, `mind` decides, `parkour` picks
+//! his moves, `run` is his body, `pose` works out
 //! how that body looks, `scarf` trails behind him, and `draw` paints it all.
 
 mod draw;
 mod mind;
+mod parkour;
 mod pose;
 mod run;
 mod scarf;
@@ -19,6 +21,7 @@ use world::World;
 const TIME_STEP: f32 = 1.0 / 120.0;
 
 struct App {
+    style: f32,
     world: World,
     run: Run,
     /// Real time that has passed but that Run hasn't lived through yet.
@@ -26,10 +29,11 @@ struct App {
 }
 
 impl App {
-    fn new(size: egui::Vec2) -> Self {
+    fn new(size: egui::Vec2, style: f32) -> Self {
         let world = World::scattered(size);
-        let run = Run::new(&world);
+        let run = Run::new(&world, style);
         Self {
+            style,
             world,
             run,
             waiting_time: 0.0,
@@ -43,7 +47,7 @@ impl eframe::App for App {
         // When the window gets its real size, or the screen changes, start afresh.
         let size = ui.ctx().content_rect().size();
         if size != self.world.size && size.x > 400.0 && size.y > 300.0 {
-            *self = App::new(size);
+            *self = App::new(size, self.style);
         }
 
         // After a long pause, such as a sleeping Mac, don't try to catch up.
@@ -64,7 +68,26 @@ impl eframe::App for App {
     }
 }
 
+/// Reads `--style 0.7` from the command line. Without it he is mostly efficient.
+fn style_from_command_line() -> f32 {
+    let words: Vec<String> = std::env::args().collect();
+    let Some(flag) = words.iter().position(|word| word == "--style") else {
+        return 0.3;
+    };
+    match words
+        .get(flag + 1)
+        .and_then(|number| number.parse::<f32>().ok())
+    {
+        Some(style) => style.clamp(0.0, 1.0),
+        None => {
+            eprintln!("--style needs a number from 0.0 (parkour) to 1.0 (free running)");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() -> eframe::Result {
+    let style = style_from_command_line();
     // A see-through layer that fills the desktop and floats above other windows.
     // Clicks pass straight through it to whatever is underneath.
     let start_size = egui::vec2(960.0, 600.0);
@@ -82,7 +105,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let start = move |_: &eframe::CreationContext| -> Result<Box<dyn eframe::App>, _> {
-        Ok(Box::new(App::new(start_size)))
+        Ok(Box::new(App::new(start_size, style)))
     };
     eframe::run_native("Rustless", options, Box::new(start))
 }

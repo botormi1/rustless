@@ -48,6 +48,12 @@ pub enum Way {
         land: Pos2,
         facing: f32,
     },
+    /// Turn around, hang from the edge by the hands and let go.
+    LowerDown {
+        hang: Pos2,
+        land: Pos2,
+        facing: f32,
+    },
 }
 
 pub struct World {
@@ -125,13 +131,26 @@ impl World {
         routes[goal].take()
     }
 
-    /// Imagines different ways across until one works. He jumps if he can, and
-    /// climbs if he can't. The randomness is why he rarely does the same thing twice.
+    /// Any way across will do: a jump if there is one, and otherwise a climb.
     fn find_link(&self, from: usize, to: usize) -> Option<Link> {
         let jump = (0..150).find_map(|_| self.imagine_jump(from, to));
+        let lower = || (0..10).find_map(|_| self.imagine_lowering_down(from, to));
         let climb_box = || (0..60).find_map(|_| self.imagine_climbing_box(from, to));
         let climb_screen = || (0..60).find_map(|_| self.imagine_climbing_screen(from, to));
-        jump.or_else(climb_box).or_else(climb_screen)
+        jump.or_else(lower).or_else(climb_box).or_else(climb_screen)
+    }
+
+    /// Imagines many ways across, for him to choose from.
+    pub fn ways(&self, from: usize, to: usize) -> Vec<Link> {
+        let jumps = (0..80).filter_map(|_| self.imagine_jump(from, to));
+        let lower = (0..4).filter_map(|_| self.imagine_lowering_down(from, to));
+        let climb_box = (0..12).filter_map(|_| self.imagine_climbing_box(from, to));
+        let climb_screen = (0..12).filter_map(|_| self.imagine_climbing_screen(from, to));
+        jumps
+            .chain(lower)
+            .chain(climb_box)
+            .chain(climb_screen)
+            .collect()
     }
 
     fn imagine_jump(&self, from: usize, to: usize) -> Option<Link> {
@@ -221,6 +240,27 @@ impl World {
                 land,
                 facing,
             },
+        })
+    }
+
+    fn imagine_lowering_down(&self, from: usize, to: usize) -> Option<Link> {
+        let start = self.boxes[from];
+        let goal = self.boxes[to];
+        // He faces the box while he hangs from its side.
+        let facing = random_direction();
+        let edge = near_side(start, facing);
+        let x = edge - facing * WALL_GAP;
+        let hang = pos2(x, start.top() + HAND_HEIGHT);
+        let land = pos2(x, goal.top());
+
+        let possible = goal.top() > hang.y + 15.0
+            && has_room_at(goal, x)
+            && self.wall_is_free(hang, land - vec2(0.0, 1.0));
+        let way = Way::LowerDown { hang, land, facing };
+        possible.then_some(Link {
+            from_x: edge + facing * 12.0,
+            to,
+            way,
         })
     }
 

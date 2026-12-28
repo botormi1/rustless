@@ -12,6 +12,8 @@ moves. He has not noticed the pattern. Please don't tell him.
 
 - Sprint across your spreadsheet as if it owed him money
 - Jump, and flip when he thinks nobody is watching (he thinks you're watching)
+- Roll out of a big fall, land carefully on a small target, or lower himself off a
+  ledge by his fingertips when his legs have had enough
 - Climb the side of your screen, for lack of a door
 - Pull himself up onto a paragraph
 - Stare into the abyss between two windows
@@ -37,6 +39,13 @@ Install [Rust](https://rustup.rs), then run this in the project folder:
 cargo run
 ```
 
+He is mostly efficient. If you prefer him artistic, turn the dial from 0.0 (parkour:
+get there) to 1.0 (free running: get there *beautifully*):
+
+```bash
+cargo run -- --style 1.0
+```
+
 To send him home, press Ctrl+C in the same terminal. He'll be fine.
 
 He lives on macOS. A Windows holiday home is planned.
@@ -48,6 +57,7 @@ He lives on macOS. A Windows holiday home is planned.
 | `src/main.rs` | Opens a see-through layer over the desktop and keeps time |
 | `src/world.rs` | The boxes, and every way to get from one to another |
 | `src/mind.rs` | His feelings, his destination and his questionable plans |
+| `src/parkour.rs` | His judgement: which move, which landing, and whether to show off |
 | `src/run.rs` | His body, doing its best to carry out those plans |
 | `src/pose.rs` | Where his knees go |
 | `src/scarf.rs` | The scarf. It gets its own file. It earned it |
@@ -58,6 +68,7 @@ Start with `src/main.rs`, then read `src/mind.rs`.
 ## Coming up
 
 - Real windows to climb on
+- Vaults and wall runs
 - A grappling hook, because of course
 - Things to collect, and things to fight
 - Appearing when you leave your desk, and acting innocent when you return

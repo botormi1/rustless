@@ -5,6 +5,7 @@
 //! (body), and positive leans or reaches forwards.
 
 use crate::mind::{Gesture, Onto};
+use crate::parkour::Landing;
 use crate::run::{Action, Run};
 use crate::world::{HAND_HEIGHT, WALL_GAP};
 use eframe::egui::{Pos2, Vec2, pos2, vec2};
@@ -66,15 +67,14 @@ impl Pose {
                 Onto::Box(_) => flying(run.velocity.y, time / seconds, leap.flip),
             },
             Action::Climb { .. } => climbing(run.stride, run.wall_below),
-            Action::PullUp { from, seconds, .. } => {
-                // The edge he holds on to, seen from where his feet are now.
-                let edge = vec2(
-                    (from.x - run.position.x) * run.facing + WALL_GAP,
-                    run.position.y - from.y + HAND_HEIGHT,
-                );
-                pulling_up(time / seconds, edge)
-            }
-            Action::Land { depth, seconds } => landing(depth, time / seconds),
+            Action::PullUp { from, seconds, .. } => over_an_edge(run, from, time / seconds),
+            Action::LowerDown { hang, seconds } => over_an_edge(run, hang, 1.0 - time / seconds),
+            Action::Land {
+                landing: Landing::Stick,
+                depth,
+                seconds,
+            } => sticking(depth, time, seconds),
+            Action::Land { depth, seconds, .. } => landing(depth, time / seconds),
             Action::Roll { seconds } => rolling(time / seconds),
             Action::Act(gesture, seconds) => acting(gesture, time, seconds),
         };
@@ -376,6 +376,15 @@ fn ready_to_leave(time: f32, run: &Run) -> Pose {
     Pose::between(hold, gathered, smooth(time / 0.25))
 }
 
+fn over_an_edge(run: &Run, hang: Pos2, progress: f32) -> Pose {
+    // The edge he holds on to, seen from where his feet are now.
+    let edge = vec2(
+        (hang.x - run.position.x) * run.facing + WALL_GAP,
+        run.position.y - hang.y + HAND_HEIGHT,
+    );
+    pulling_up(progress, edge)
+}
+
 /// Hands on the edge, heave, one foot up, and stand.
 fn pulling_up(progress: f32, edge: Vec2) -> Pose {
     let heave = smooth(progress / 0.5);
@@ -453,6 +462,15 @@ fn landing(depth: f32, progress: f32) -> Pose {
         1.0 - smooth((progress - 0.25) / 0.75)
     };
     Pose::between(standing(), squash, sink * depth)
+}
+
+/// Landing on the spot: arms forward, and small circles to keep his balance.
+fn sticking(depth: f32, time: f32, seconds: f32) -> Pose {
+    let balance = 0.35 * (time * 16.0).sin() * (1.0 - time / seconds);
+    let mut pose = landing(depth.max(0.6), time / seconds);
+    pose.near_arm.shoulder += 0.5 * depth + balance;
+    pose.far_arm.shoulder += 0.7 * depth - balance;
+    pose
 }
 
 fn acting(gesture: Gesture, time: f32, seconds: f32) -> Pose {

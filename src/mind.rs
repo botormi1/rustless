@@ -3,6 +3,7 @@
 //! The mind never moves the body. It only writes a short plan, a list of steps,
 //! and the body in `run.rs` carries it out.
 
+use crate::parkour::{self, Choice, Landing, Situation, arrival_x};
 use crate::world::{Link, Way, World, random_between};
 use eframe::egui::{Pos2, pos2};
 use std::collections::VecDeque;
@@ -27,6 +28,12 @@ pub enum Step {
     PullUp {
         onto: usize,
     },
+    /// Turn around at the edge and hang from it by the hands.
+    LowerDown {
+        hang: Pos2,
+    },
+    /// Let go of a wall and drop.
+    LetGo(Leap),
     Roll,
     Act(Gesture, f32),
 }
@@ -35,7 +42,23 @@ pub enum Step {
 pub struct Leap {
     pub land: Pos2,
     pub onto: Onto,
+    pub landing: Landing,
+    /// Jump with both feet from a standstill, instead of from a run.
+    pub standing: bool,
     pub flip: bool,
+}
+
+impl Leap {
+    /// A plain leap. The special ones change something about it.
+    fn plain(land: Pos2, onto: Onto) -> Self {
+        Self {
+            land,
+            onto,
+            landing: Landing::Soft,
+            standing: false,
+            flip: false,
+        }
+    }
 }
 
 /// What a leap ends on.
@@ -83,6 +106,10 @@ pub struct Mind {
     /// Rises quickly with effort and fades in seconds. It drives his breathing.
     pub breathless: f32,
 
+    /// From 0.0 (pure parkour: efficient) to 1.0 (free running: playful).
+    style: f32,
+    /// He never shows off twice in a row.
+    just_showed_off: bool,
     pub destination: Destination,
     /// The links he still has to take to get there.
     route: VecDeque<Link>,
@@ -92,11 +119,13 @@ pub struct Mind {
 }
 
 impl Mind {
-    pub fn new(world: &World, here: usize, position: Pos2) -> Self {
+    pub fn new(world: &World, here: usize, position: Pos2, style: f32) -> Self {
         let mut mind = Self {
             energy: 0.9,
             restlessness: 0.6,
             breathless: 0.0,
+            style,
+            just_showed_off: false,
             destination: Destination {
                 on_box: here,
                 place: position,
@@ -166,7 +195,7 @@ impl Mind {
         }
     }
 
-    /// The next stretch of the journey, with some fun along the way.
+    /// The next stretch of the journey.
     fn travel(&mut self, world: &World, here: usize, position: Pos2) -> Vec<Step> {
         let mut plan = vec![];
         let mut on_box = here;
@@ -174,27 +203,44 @@ impl Mind {
         // One speed for the whole stretch, so that he moves with purpose.
         let speed = self.pace();
 
-        if fastrand::f32() < 0.35 * self.restlessness + 0.1 {
+        if fastrand::f32() < 0.05 + 0.4 * self.style * self.restlessness {
             plan.extend(self.moment_of_fun(on_box, position));
         }
-        for _ in 0..fastrand::usize(2..=4) {
+        for _ in 0..fastrand::usize(2..=3) {
             let Some(link) = self.route.pop_front() else {
                 // The last stretch: he is on the right box already.
                 self.go_along(&mut plan, x, self.destination.place.x, speed);
                 break;
             };
-            self.go_along(&mut plan, x, link.from_x, speed);
-            self.take_link(&mut plan, link, world.boxes[on_box].top());
+            let choice = self.choose_way(world, on_box, link, x);
+            self.go_along(&mut plan, x, choice.link.from_x, speed);
+            self.take_link(&mut plan, choice, world.boxes[on_box].top());
             on_box = link.to;
-            x = arrival_x(link);
+            x = arrival_x(choice.link);
         }
         plan
     }
 
-    /// Runs along a box. On a long stretch he may throw in a roll.
-    fn go_along(&self, plan: &mut Vec<Step>, from: f32, to: f32, speed: f32) {
-        let feels_like_rolling = fastrand::f32() < 0.4 * self.energy;
-        if (to - from).abs() > 260.0 && feels_like_rolling {
+    /// The route says which box comes next. How to get there depends on where he
+    /// is, how he feels, and what comes after it.
+    fn choose_way(&self, world: &World, on_box: usize, link: Link, x: f32) -> Choice {
+        let after = self.route.front();
+        let situation = Situation {
+            x,
+            onward_x: after.map_or(self.destination.place.x, |next| next.from_x),
+            start: world.boxes[on_box],
+            goal: world.boxes[link.to],
+            energy: self.energy,
+            style: self.style,
+        };
+        let mut ways = world.ways(on_box, link.to);
+        ways.push(link);
+        parkour::choose(&ways, &situation).expect("there is always the way from the route")
+    }
+
+    /// Runs along a box. On a long stretch he may throw in a roll for fun.
+    fn go_along(&mut self, plan: &mut Vec<Step>, from: f32, to: f32, speed: f32) {
+        if (to - from).abs() > 260.0 && self.feels_like_showing_off(1.0) {
             let middle = from + (to - from) * random_between(0.3, 0.5);
             plan.push(Step::MoveTo { x: middle, speed });
             plan.push(Step::Roll);
@@ -202,25 +248,44 @@ impl Mind {
         plan.push(Step::MoveTo { x: to, speed });
     }
 
-    fn take_link(&self, plan: &mut Vec<Step>, link: Link, start_y: f32) {
-        let onto = Onto::Box(link.to);
-        match link.way {
+    fn feels_like_showing_off(&mut self, margin: f32) -> bool {
+        let chance = parkour::chance_of_flair(self.style, self.energy, margin);
+        self.just_showed_off = !self.just_showed_off && fastrand::f32() < chance;
+        self.just_showed_off
+    }
+
+    /// Turns a choice into steps for the body.
+    fn take_link(&mut self, plan: &mut Vec<Step>, choice: Choice, start_y: f32) {
+        let onto = Onto::Box(choice.link.to);
+        let landing = choice.landing;
+        match choice.link.way {
             Way::Jump { land } => {
-                // Before a long drop he may stop and look first.
-                if land.y - start_y > 180.0 && fastrand::f32() < 0.4 {
-                    plan.push(Step::Act(Gesture::PeekDown, random_between(0.6, 1.4)));
+                let drop = land.y - start_y;
+                // Before a long drop, or a jump near his limit, he may look first.
+                let daunting = drop > 180.0 || choice.margin < 0.15;
+                if daunting && fastrand::f32() < 0.35 {
+                    plan.push(Step::Act(Gesture::PeekDown, random_between(0.6, 1.3)));
                 }
-                let flip = self.energy > 0.5 && fastrand::f32() < 0.2;
-                plan.push(Step::Jump(Leap { land, onto, flip }));
+                let time_to_flip = drop > 30.0 && !choice.standing;
+                let flip = time_to_flip && self.feels_like_showing_off(choice.margin);
+                let standing = choice.standing;
+                plan.push(Step::Jump(Leap {
+                    land,
+                    onto,
+                    landing,
+                    standing,
+                    flip,
+                }));
             }
             Way::ClimbBox { grab, top, facing } => {
-                plan.push(Step::Jump(Leap {
-                    land: grab,
-                    onto: Onto::Wall(facing),
-                    flip: false,
-                }));
+                plan.push(Step::Jump(Leap::plain(grab, Onto::Wall(facing))));
                 plan.push(Step::ClimbTo(top.y));
-                plan.push(Step::PullUp { onto: link.to });
+                plan.push(Step::PullUp {
+                    onto: choice.link.to,
+                });
+                if self.energy < 0.4 && fastrand::bool() {
+                    plan.push(Step::Act(Gesture::CatchBreath, random_between(1.2, 2.0)));
+                }
             }
             Way::ClimbScreen {
                 grab,
@@ -228,17 +293,17 @@ impl Mind {
                 land,
                 facing,
             } => {
-                plan.push(Step::Jump(Leap {
-                    land: grab,
-                    onto: Onto::Wall(facing),
-                    flip: false,
-                }));
+                plan.push(Step::Jump(Leap::plain(grab, Onto::Wall(facing))));
                 plan.push(Step::ClimbTo(leave.y));
                 plan.push(Step::Jump(Leap {
-                    land,
-                    onto,
-                    flip: false,
+                    landing,
+                    ..Leap::plain(land, onto)
                 }));
+            }
+            Way::LowerDown { hang, land, facing } => {
+                plan.push(Step::Face(facing));
+                plan.push(Step::LowerDown { hang });
+                plan.push(Step::LetGo(Leap::plain(land, onto)));
             }
         }
     }
@@ -246,13 +311,12 @@ impl Mind {
     fn moment_of_fun(&self, here: usize, position: Pos2) -> Vec<Step> {
         let hop = |flip| {
             Step::Jump(Leap {
-                land: position,
-                onto: Onto::Box(here),
                 flip,
+                ..Leap::plain(position, Onto::Box(here))
             })
         };
         match fastrand::u32(0..6) {
-            0 if self.energy > 0.5 => vec![hop(true)],
+            0 if self.energy > 0.5 && self.style > 0.0 => vec![hop(true)],
             1 if self.energy > 0.4 => vec![hop(false); fastrand::usize(1..=3)],
             2 => vec![Step::Act(Gesture::TapFoot, random_between(1.0, 2.0))],
             3 => vec![Step::Act(Gesture::Stretch, random_between(1.4, 2.2))],
@@ -305,13 +369,5 @@ impl Mind {
         } else {
             WALK * random_between(0.95, 1.2)
         }
-    }
-}
-
-/// Where he stands after taking a link, before any roll.
-fn arrival_x(link: Link) -> f32 {
-    match link.way {
-        Way::Jump { land } | Way::ClimbScreen { land, .. } => land.x,
-        Way::ClimbBox { top, .. } => top.x,
     }
 }
