@@ -24,6 +24,9 @@ pub enum Landing {
     Stick,
 }
 
+/// Shorter flights than this leave no time for a trick.
+pub const TIME_FOR_A_TRICK: f32 = 0.38;
+
 /// What matters about him when he chooses.
 #[derive(Clone, Copy)]
 pub struct Condition {
@@ -32,6 +35,20 @@ pub struct Condition {
     pub style: f32,
     /// The rope is a treat, so he waits a while before he uses it again.
     pub wants_rope: bool,
+    /// Grows from 0.0 to 1.0 while he does no tricks, until he can't resist.
+    pub itch: f32,
+    /// How many times in a row he has just pulled himself up.
+    pub pull_ups: u32,
+}
+
+/// Counts the pull-ups in a row. Leaping to the next wall is part of the same old
+/// sentence, but anything else starts the count again.
+pub fn count_pull_ups(before: u32, link: &Link, goal: &Perch) -> u32 {
+    match link.way {
+        Way::PullUp => before + 1,
+        Way::Jump if !goal.is_top() => before,
+        _ => 0,
+    }
 }
 
 /// A way to somewhere, and how boring it is: its price for each move in it.
@@ -51,6 +68,7 @@ pub fn find_route(
     let count = world.perches.len();
     let mut price = vec![f32::INFINITY; count];
     let mut arrived_by: Vec<Option<(usize, Link)>> = vec![None; count];
+    let mut pull_ups = vec![condition.pull_ups; count];
     let mut done = vec![false; count];
     price[start] = 0.0;
 
@@ -64,7 +82,17 @@ pub fn find_route(
             if link.to == goal {
                 total += travel_price(world, goal, link.arrive, goal_place, condition);
             }
+            let in_a_row = count_pull_ups(pull_ups[here], link, &world.perches[link.to]);
+            if matches!(link.way, Way::PullUp) {
+                // The same thing again is dull, and a third time only if he must.
+                total += match in_a_row {
+                    1 => 0.0,
+                    2 => 2.5,
+                    _ => 40.0,
+                };
+            }
             if total < price[link.to] {
+                pull_ups[link.to] = in_a_row;
                 price[link.to] = total;
                 arrived_by[link.to] = Some((here, *link));
             }
@@ -113,10 +141,16 @@ fn move_price(link: &Link, him: Condition) -> f32 {
         Way::Jump => {
             let (velocity, flight_time) = launch(link.leave, link.arrive);
             let risk = 1.0 * (1.0 - margin(velocity.x, false, him.energy)).powi(2);
-            flight_time + 0.1 + risk + drop_price(link) * (1.0 + tired)
+            // An itch makes a gap with time for a trick worth a detour.
+            let calm = if flight_time > TIME_FOR_A_TRICK && link.arrive.y >= link.leave.y {
+                1.0 - 0.7 * him.itch
+            } else {
+                1.0 + 1.5 * him.itch
+            };
+            calm * (flight_time + 0.1) + risk + drop_price(link) * (1.0 + tired)
         }
         Way::LetGo => 0.6 + drop_price(link) * (1.0 + tired),
-        Way::PullUp => 0.7 + 1.5 * tired,
+        Way::PullUp => 1.4 + 1.5 * tired,
         Way::LowerDown => 1.0,
         Way::Swing(_) if him.wants_rope => 1.0 + 3.0 * tired,
         Way::Swing(_) => 30.0,
@@ -176,7 +210,8 @@ pub fn chance_of_trick(him: Condition, margin: f32) -> f32 {
     if him.energy < 0.3 || margin < 0.1 {
         return 0.0;
     }
-    him.style.sqrt() * (0.4 + 0.5 * him.energy)
+    let usual = him.style.sqrt() * (0.4 + 0.5 * him.energy);
+    usual + (1.0 - usual) * him.itch * him.style.sqrt()
 }
 
 /// Nobody judges the same drop exactly the same way twice.
@@ -229,6 +264,8 @@ mod tests {
             energy,
             style,
             wants_rope: false,
+            itch: 0.0,
+            pull_ups: 0,
         };
         assert_eq!(chance_of_trick(him(1.0, 0.0), 1.0), 0.0);
         assert_eq!(chance_of_trick(him(0.2, 1.0), 1.0), 0.0);

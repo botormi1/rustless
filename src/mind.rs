@@ -145,6 +145,9 @@ pub struct Mind {
     /// He never does the same trick twice in a row.
     last_trick: Trick,
     last_swing: f32,
+    /// When he last did a trick or a swing.
+    last_fun: f32,
+    pull_ups: u32,
     last_knock: f32,
     /// Where his thoughts are. The flag stays behind until he has touched it.
     pub destination: Destination,
@@ -165,6 +168,8 @@ impl Mind {
             style,
             last_trick: Trick::Roll,
             last_swing: -20.0,
+            last_fun: 0.0,
+            pull_ups: 0,
             last_knock: -60.0,
             destination: Destination {
                 perch: here,
@@ -205,6 +210,8 @@ impl Mind {
             energy: self.energy,
             style: self.style,
             wants_rope: self.clock - self.last_swing > 50.0,
+            itch: ((self.clock - self.last_fun - 3.0) / 6.0).clamp(0.0, 1.0),
+            pull_ups: self.pull_ups,
         }
     }
 
@@ -247,7 +254,7 @@ impl Mind {
         ideas.sort_by(|a, b| b.0.total_cmp(&a.0));
 
         let mut least_boredom = f32::INFINITY;
-        for (_, idea) in ideas.into_iter().take(5) {
+        for (_, idea) in ideas.into_iter().take(10) {
             let goal = (idea.perch, idea.place);
             let route = parkour::find_route(world, (here, position), goal, self.condition());
             if let Some(route) = route
@@ -341,6 +348,8 @@ impl Mind {
         let new = |trick: &Trick| *trick != self.last_trick;
         let choices: Vec<Trick> = tricks.iter().copied().filter(new).collect();
         self.last_trick = fastrand::choice(choices)?;
+        self.last_fun = self.clock;
+        self.pull_ups = 0;
         Some(self.last_trick)
     }
 
@@ -351,6 +360,7 @@ impl Mind {
     /// Turns a link into steps for the body.
     fn take_link(&mut self, plan: &mut Vec<Step>, world: &World, link: Link) {
         let goal = &world.perches[link.to];
+        self.pull_ups = parkour::count_pull_ups(self.pull_ups, &link, goal);
         // Look one move ahead: where will he be heading after this one?
         let onward_x = self
             .route
@@ -374,7 +384,7 @@ impl Mind {
                 if goal.is_top() {
                     leap.standing = parkour::jumps_from_standstill(&link, goal, self.energy);
                     // A trick needs time in the air.
-                    if flight_time > 0.38 && !leap.standing {
+                    if flight_time > parkour::TIME_FOR_A_TRICK && !leap.standing {
                         leap.trick = self.pick_trick(&TRICKS_IN_THE_AIR, margin);
                     }
                 }
@@ -398,6 +408,7 @@ impl Mind {
             }
             Way::Swing(swing) => {
                 self.last_swing = self.clock;
+                self.last_fun = self.clock;
                 leap.trick = self.pick_trick(&TRICKS_IN_THE_AIR, 1.0);
                 plan.push(Step::Swing(swing, leap));
             }
