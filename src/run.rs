@@ -783,7 +783,7 @@ mod tests {
     fn a_long_life_is_varied_and_stays_in_the_world() {
         fastrand::seed(7);
         let world = World::busy_screen(vec2(3024.0, 1770.0));
-        let mut run = Run::new(&world, 0.7);
+        let mut run = Run::new(&world, 0.5);
         let mut longest = 0.0_f32;
         let mut visited = vec![false; world.perches.len()];
         let (mut moving, mut climbing, mut resting, mut frames) = (0, 0, 0, 0);

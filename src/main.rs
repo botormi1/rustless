@@ -97,11 +97,11 @@ impl eframe::App for App {
     }
 }
 
-/// Reads `--style 0.7` from the command line. Without it he is playful.
+/// Reads `--style 0.5` from the command line. That is also what he does without it.
 fn style_from_command_line() -> f32 {
     let words: Vec<String> = std::env::args().collect();
     let Some(flag) = words.iter().position(|word| word == "--style") else {
-        return 0.7;
+        return 0.5;
     };
     match words
         .get(flag + 1)

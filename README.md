@@ -51,7 +51,7 @@ cargo run
 ```
 
 Run likes to show off a little. How much is up to you: the style dial goes from 0.0
-(parkour: get there) to 1.0 (free running: get there *beautifully*). He starts at 0.7,
+(parkour: get there) to 1.0 (free running: get there *beautifully*). He starts at 0.5,
 because of course he does.
 
 ```bash
