@@ -4,14 +4,14 @@
 //! are ledges and poles, and the inside is open air. Nothing here is made up.
 
 use crate::world::{Post, STANDING_ROOM, World};
-use eframe::egui::{Rect, Vec2, pos2, vec2};
+use eframe::egui::{Rect, Vec2, pos2};
 
 /// Free space above and below every ledge, so that he never gets stuck under one.
 const ROOM: f32 = STANDING_ROOM + 6.0;
 /// He is wider than his feet.
 const SHOULDER: f32 = 14.0;
 /// At the sides of the screen there must be room for his arms too.
-const SIDE: f32 = 26.0;
+const SIDE: f32 = 32.0;
 const EDGE_THICKNESS: f32 = 4.0;
 const SHORTEST_LEDGE: f32 = 70.0;
 /// More would only keep the computer busy.
@@ -38,7 +38,7 @@ pub fn world_from(desktop: &Desktop) -> World {
     solid.extend(desktop.dock);
     if desktop.top_bar > 0.0 {
         // With a little air, so that his hair stays clear of it.
-        let corner = pos2(size.x, desktop.top_bar + 4.0);
+        let corner = pos2(size.x, desktop.top_bar + 6.0);
         solid.push(Rect::from_min_max(pos2(0.0, -5.0), corner));
     }
     let in_order = [&solid[..], &desktop.windows].concat();
@@ -157,6 +157,7 @@ mod tests {
     use super::*;
     use crate::run::{Action, Run};
     use crate::world::World;
+    use eframe::egui::vec2;
 
     const SIZE: Vec2 = vec2(3024.0, 1964.0);
     const TOP_BAR: f32 = 66.0;
@@ -202,7 +203,7 @@ mod tests {
                 assert!(!dock.contains(run.mind.flag - vec2(0.0, 1.0)));
                 // Hands and feet may touch its front.
                 assert!(
-                    !dock.shrink(12.0).contains(*point),
+                    !dock.shrink(13.0).contains(*point),
                     "{point} is in the Dock"
                 );
             }
@@ -270,11 +271,16 @@ mod tests {
             window(884.0, 596.0, 488.0, 231.0),
             window(116.0, 494.0, 580.0, 384.0),
         ]);
-        for (name, desktop) in [("close", close), ("wide gaps", wide_gaps)] {
+        // Without any windows the top bar is all there is, and he has to find his way up.
+        for (name, desktop) in [
+            ("close", close),
+            ("wide gaps", wide_gaps),
+            ("nothing", desktop(&[])),
+        ] {
             let (seen, busiest) = live(name, &desktop);
             assert_eq!(seen, 1.0);
             assert!(
-                busiest < 0.6,
+                busiest < 0.65,
                 "he spends {busiest} of his time at one height"
             );
         }

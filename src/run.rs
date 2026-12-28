@@ -1,15 +1,15 @@
 //! Run himself: his body, and how it carries out the plans his mind makes.
 
 use crate::mind::{Gesture, Leap, Mind, Step, Trick, length_of};
-use crate::parkour::Landing;
+use crate::parkour::{BAR_SPEED, Landing};
 use crate::pose::{
-    CLIMB_STRIDE, CRAWL_STRIDE, Pose, Skeleton, smooth as ease, stride_length, struggle,
+    BAR_STRIDE, CLIMB_STRIDE, CRAWL_STRIDE, Pose, Skeleton, smooth as ease, stride_length, struggle,
 };
 use crate::rope::{GRIP_HEIGHT, Swing};
 use crate::scarf::Scarf;
 use crate::world::{
-    CRAWLING_ROOM, GRAVITY, HAND_HEIGHT, STANDING_ROOM, Surface, WALL_GAP, World, launch,
-    random_between, time_to_fall,
+    BAR_HEIGHT, CRAWLING_ROOM, GRAVITY, HAND_HEIGHT, Perch, STANDING_ROOM, Surface, WALL_GAP,
+    World, launch, random_between, time_to_fall,
 };
 use eframe::egui::{Pos2, Vec2, pos2, vec2};
 use std::collections::VecDeque;
@@ -46,6 +46,17 @@ pub enum Action {
     /// Climbs until his feet are at this height.
     Climb {
         to_y: f32,
+    },
+    /// Hand over hand along the top bar.
+    Cross {
+        x: f32,
+    },
+    /// Getting hold of the top bar, or getting from there to a wall.
+    Reach {
+        to: usize,
+        from: Pos2,
+        place: Pos2,
+        seconds: f32,
     },
     /// Pulling himself up, played backwards.
     LowerDown {
@@ -149,6 +160,18 @@ impl Run {
     pub fn move_to(&mut self, before: &World, world: &World) {
         let old_perch = self.perch;
         let feet = self.position;
+        // The top bar is always there, so he can go on hanging from it.
+        let bar = world.perches.iter().position(|perch| {
+            let is_same = perch.first == before.perches[old_perch].first;
+            perch.is_under() && is_same
+        });
+        if let (Action::Cross { .. }, Some(bar)) = (self.action, bar) {
+            self.plan.clear();
+            self.perch = bar;
+            self.mind.look_again(before, world, bar, feet);
+            self.start_next_step(world);
+            return;
+        }
         let below = |perch: &usize| {
             let top = &world.perches[*perch];
             let is_under_him = feet.x >= top.first.x - 6.0 && feet.x <= top.last.x + 6.0;
@@ -247,7 +270,10 @@ impl Run {
         }
         let in_the_air = matches!(
             self.action,
-            Action::Fly { .. } | Action::FlyToRope { .. } | Action::Swing { .. }
+            Action::Fly { .. }
+                | Action::FlyToRope { .. }
+                | Action::Swing { .. }
+                | Action::Reach { .. }
         );
         if self.on_wall {
             self.wall_below = world.perches[self.perch].wall_end - self.position.y;
@@ -334,6 +360,30 @@ impl Run {
                 }
                 there
             }
+            Action::Cross { x } => {
+                // Each hand pulls him on, and in between he swings.
+                let surge = 1.0 + 0.25 * (self.stride * 2.0 * TAU).sin();
+                let speed = BAR_SPEED * surge * (0.7 + 0.4 * self.mind.energy);
+                self.velocity.x = self.facing * speed;
+                self.position.x = approach(self.position.x, x, speed * dt);
+                (self.position.x - x).abs() < 0.5
+            }
+            Action::Reach {
+                to,
+                from,
+                place,
+                seconds,
+            } => {
+                let crouch = self.time_to_crouch();
+                let progress = ((self.action_time - crouch) / (seconds - crouch)).clamp(0.0, 1.0);
+                // Like any jump, it is fast at first and slow at the top.
+                let rise = 1.0 - (1.0 - progress).powi(2);
+                self.position = from + (place - from) * vec2(ease(progress), rise);
+                if progress >= 1.0 {
+                    self.grab(world, to, place);
+                }
+                progress >= 1.0
+            }
             Action::PullUp { to, from, seconds } => {
                 let progress = struggle(self.action_time / seconds, self.mind.energy);
                 self.pull_up(world, to, from, progress)
@@ -356,7 +406,7 @@ impl Run {
                 self.velocity.x = approach(self.velocity.x, 0.0, BRAKING * dt);
                 let progress = self.action_time / TIME_TO_THROW;
                 self.rope = Some(Rope {
-                    hook: self.hook_above(hang),
+                    hook: self.hook_above(&world.perches[to], hang),
                     flown: ((progress - 0.35) / 0.5).clamp(0.0, 1.0),
                 });
                 if progress >= 1.0 {
@@ -444,6 +494,32 @@ impl Run {
                 self.start(Action::WindUp { leap, seconds });
             }
             Step::ClimbTo(to_y) => self.start(Action::Climb { to_y }),
+            Step::CrossTo(x) => {
+                if (x - self.position.x).abs() < 1.0 {
+                    return false;
+                }
+                self.facing = (x - self.position.x).signum();
+                self.start(Action::Cross { x });
+            }
+            Step::Reach { to, place } => {
+                let from = self.position;
+                let mut seconds = 0.42;
+                if let Surface::Wall(facing) = world.perches[to].surface {
+                    self.facing = facing;
+                } else if self.on_wall {
+                    self.facing = (place.x - from.x).signum();
+                } else {
+                    let rise = from.y - place.y;
+                    seconds = self.time_to_crouch() + (2.0 * rise / GRAVITY).sqrt();
+                }
+                self.velocity = Vec2::ZERO;
+                self.start(Action::Reach {
+                    to,
+                    from,
+                    place,
+                    seconds,
+                });
+            }
             Step::PullUp { to } => {
                 self.edge_y = world.perches[to].first.y;
                 let seconds = 1.15 - 0.68 * self.mind.energy;
@@ -480,7 +556,7 @@ impl Run {
                 self.start(Action::ThrowRope { to, hang });
             }
             Step::HoldRope => {
-                let hook = self.hook_above(self.position);
+                let hook = self.hook_above(&world.perches[self.perch], self.position);
                 self.rope = Some(Rope { hook, flown: 1.0 });
                 return false;
             }
@@ -549,6 +625,11 @@ impl Run {
             Some(Step::Trick(_)) => true,
             _ => false,
         }
+    }
+
+    /// From the ground he has to jump up to the top bar. From a wall he only reaches over.
+    pub fn time_to_crouch(&self) -> f32 {
+        if self.on_wall { 0.0 } else { 0.2 }
     }
 
     /// A standing jump needs a deep crouch, a running jump only a quick dip.
@@ -702,8 +783,13 @@ impl Run {
     }
 
     /// The spot on the edge that he holds when he hangs with his feet here.
-    fn hook_above(&self, hang: Pos2) -> Pos2 {
-        hang + vec2(self.facing * (WALL_GAP - 2.0), -HAND_HEIGHT)
+    fn hook_above(&self, perch: &Perch, hang: Pos2) -> Pos2 {
+        let height = if perch.is_under() {
+            BAR_HEIGHT + 4.0
+        } else {
+            HAND_HEIGHT
+        };
+        hang + vec2(self.facing * (WALL_GAP - 2.0), -height)
     }
 
     /// Climbing down is for short ways. A longer way down is much more fun as a slide.
@@ -834,6 +920,8 @@ impl Run {
         let slides = matches!(self.action, Action::Climb { to_y } if self.slides_down(to_y));
         let strides_per_second = if slides {
             0.0
+        } else if matches!(self.action, Action::Cross { .. }) {
+            speed / BAR_STRIDE
         } else if self.on_wall {
             -self.velocity.y / CLIMB_STRIDE
         } else {

@@ -14,6 +14,8 @@ const TYPICAL_SPEED: f32 = 220.0;
 const CRAWLING_SPEED: f32 = 100.0;
 const CLIMBING_SPEED: f32 = 100.0;
 const SLIDING_SPEED: f32 = 280.0;
+/// Hand over hand along the top bar.
+pub const BAR_SPEED: f32 = 125.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Landing {
@@ -139,6 +141,9 @@ fn cheapest(price: &[f32], done: &[bool]) -> Option<usize> {
 /// What it costs to run, crawl or climb along a perch.
 fn travel_price(world: &World, perch: usize, from: Pos2, to: Pos2, him: Condition) -> f32 {
     let distance = from.distance(to);
+    if world.perches[perch].is_under() {
+        return distance / BAR_SPEED + (distance / 500.0).powi(2);
+    }
     if !world.perches[perch].is_top() {
         if to.y > from.y {
             return distance / SLIDING_SPEED;
@@ -174,6 +179,7 @@ fn move_price(link: &Link, him: Condition) -> f32 {
         }
         Way::LetGo => 0.6 + drop_price(link) * (1.0 + tired),
         Way::PullUp => 1.4 + 1.5 * tired,
+        Way::Reach => 0.6 + tired,
         Way::LowerDown => 1.0,
         // Hands and feet come first. The rope has to earn its moment: a wide gap with
         // only a long way around it, or the high point of a combo. It is never due.

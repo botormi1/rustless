@@ -9,7 +9,7 @@ little flag is. When he reaches it, he sometimes throws himself a tiny party. Th
 flag moves, and off he goes again. He has not noticed the pattern. Please don't tell him.
 
 Run lives on top of your desktop and uses whatever he finds there. The bottom of the
-screen and the Dock are ground. The top and bottom edges of a window are bars to run on
+screen and the Dock are ground, and the top bar makes fine monkey bars. The top and bottom edges of a window are bars to run on
 and hang from, and its sides are poles to climb up and slide down. The inside is a room.
 What is hidden behind another window doesn't exist, as far as he is concerned.
 
@@ -23,6 +23,7 @@ The course in the picture is made up. Every hero needs a training montage.
 - Roll out of a big fall, or lower himself off a ledge by his fingertips when
   his knees file a complaint
 - Climb the side of your screen, for lack of a door
+- Swing hand over hand along the top bar, right under your clock
 - Hang from one box, look over his shoulder, and leap to the one behind him
 - Fire a grappling hook and swing across a gap, or climb up the rope, but only on
   special occasions

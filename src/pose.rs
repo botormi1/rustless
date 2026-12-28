@@ -9,7 +9,7 @@ use crate::parkour::Landing;
 use crate::recorded;
 use crate::rope::GRIP_HEIGHT;
 use crate::run::{Action, Run, TIME_TO_THROW};
-use crate::world::WALL_GAP;
+use crate::world::{BAR_HEIGHT, WALL_GAP};
 use eframe::egui::{Pos2, Vec2, pos2, vec2};
 use std::f32::consts::{PI, TAU};
 
@@ -24,6 +24,7 @@ pub const HEAD_RADIUS: f32 = 10.5;
 /// How far he climbs with one reach of each hand.
 pub const CLIMB_STRIDE: f32 = 70.0;
 pub const CRAWL_STRIDE: f32 = 34.0;
+pub const BAR_STRIDE: f32 = 48.0;
 
 #[derive(Clone, Copy, Default)]
 pub struct Arm {
@@ -88,6 +89,16 @@ impl Pose {
                 far_foot: standing().far_foot,
                 ..shooting(run, hang, (time / TIME_TO_THROW).min(1.0))
             },
+            Action::Cross { .. } => crossing(run.stride),
+            Action::Reach { seconds, .. } => {
+                let crouch = run.time_to_crouch();
+                if time < crouch {
+                    winding_up(time / crouch)
+                } else {
+                    let progress = (time - crouch) / (seconds - crouch);
+                    Pose::between(tucked_reach(), crossing(0.25), smooth(progress))
+                }
+            }
             Action::Climb { .. } => climbing(run.stride, run.wall_below),
             Action::PullUp { from, seconds, .. } => {
                 over_an_edge(run, from, struggle(time / seconds, run.mind.energy))
@@ -425,6 +436,48 @@ fn climbing(stride: f32, wall_below: f32) -> Pose {
 }
 
 /// On hands and knees, with opposite hand and knee moving together.
+/// Hand over hand along a bar, with his whole body swinging below.
+fn crossing(stride: f32) -> Pose {
+    const REACH: f32 = BAR_STRIDE / 4.0;
+    // Each hand holds on for half of the time, and then it swings ahead below the bar.
+    let hand = |phase: f32| {
+        let phase = phase.rem_euclid(1.0);
+        if phase < 0.5 {
+            vec2(mix(REACH, -REACH, phase * 2.0), BAR_HEIGHT)
+        } else {
+            let part = phase * 2.0 - 1.0;
+            let below = 9.0 * (PI * part).sin();
+            vec2(mix(-REACH, REACH, smooth(part)), BAR_HEIGHT - below)
+        }
+    };
+    // Below the hand that holds him he hangs lowest, like a pendulum.
+    let from_hand = REACH * (1.0 - (stride * 2.0).fract() * 2.0);
+    let arm = (24.6_f32.powi(2) - from_hand.powi(2)).sqrt();
+    let hip = vec2(0.0, BAR_HEIGHT - arm - TORSO);
+    let swing = (stride * 2.0 * TAU).sin();
+    let step = (stride * TAU).sin();
+    Pose {
+        hip,
+        // Tilting his head keeps it clear of the bar.
+        nod: 0.5,
+        look: 1.0,
+        near_foot: vec2(-3.0 + 5.0 * swing + 5.0 * step, hip.y - 26.0),
+        far_foot: vec2(-3.0 + 5.0 * swing - 5.0 * step, hip.y - 24.0),
+        near_arm: arm_to(hip, 0.0, hand(stride)),
+        far_arm: arm_to(hip, 0.0, hand(stride + 0.5)),
+        ..Pose::default()
+    }
+}
+
+/// On his way to the bar, with one hand already up.
+fn tucked_reach() -> Pose {
+    Pose {
+        near_foot: vec2(6.0, 8.0),
+        far_foot: vec2(-6.0, 2.0),
+        ..crossing(0.4)
+    }
+}
+
 fn crawling(stride: f32) -> Pose {
     let swing = (stride * TAU).sin();
     let lift = |phase: f32| (phase * TAU).cos().max(0.0) * 2.5;

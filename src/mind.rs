@@ -25,6 +25,13 @@ pub enum Step {
     Jump(Leap),
     /// Climb up or down the wall he is holding on to, to this height.
     ClimbTo(f32),
+    /// Hand over hand along the top bar.
+    CrossTo(f32),
+    /// Get hold of the top bar, or get from there to a wall.
+    Reach {
+        to: usize,
+        place: Pos2,
+    },
     /// Get from hanging on the edge to standing on top.
     PullUp {
         to: usize,
@@ -260,7 +267,16 @@ impl Mind {
     pub fn decide(&mut self, world: &World, here: usize, position: Pos2) -> Vec<Step> {
         let has_room = world.headroom(position) > STANDING_ROOM;
         let goal = self.destination;
-        if here == goal.perch && (goal.place.x - position.x).abs() < 8.0 {
+        let is_there = here == goal.perch && (goal.place.x - position.x).abs() < 8.0;
+        if !world.perches[here].is_top() {
+            // Hanging around is no place to rest or to celebrate.
+            if is_there {
+                self.choose_destination(world, here, position);
+                self.flag = self.destination.place;
+            }
+            return self.travel(world, here, position, false);
+        }
+        if is_there {
             self.choose_destination(world, here, position);
             self.flag = self.destination.place;
             return self.celebrate(here, position);
@@ -296,11 +312,14 @@ impl Mind {
             let x = random_between(top.first.x + 8.0, top.last.x - 8.0);
             let place = pos2(x, top.first.y);
             let is_away = perch != here || (x - position.x).abs() > 500.0;
-            if is_away && world.headroom(place) > STANDING_ROOM {
+            if is_away && (top.is_under() || world.headroom(place) > STANDING_ROOM) {
                 let mut appeal = away_for * random_between(0.3, 1.0);
                 if world.is_low(perch) {
                     // Down there he only passes through. The fun is higher up.
                     appeal *= 0.15;
+                } else if top.is_under() {
+                    // Monkey bars are a treat, but all of them look the same.
+                    appeal *= 0.35;
                 } else {
                     high_ideas += 1;
                 }
@@ -361,14 +380,19 @@ impl Mind {
         }
         let mut took_flag = false;
         let mut links_left = fastrand::usize(2..=4);
-        while links_left > 0 || !world.perches[perch].is_top() {
+        while links_left > 0 || (!world.perches[perch].is_top() && plan.len() < 60) {
             links_left = links_left.saturating_sub(1);
             let Some(link) = self.route.pop_front() else {
                 // The last stretch: he is on the right box already.
                 let flag = self.destination.place;
-                self.run_along(&mut plan, (perch, place), flag.x, speed);
+                let hangs = world.perches[perch].is_under();
+                if hangs {
+                    plan.push(Step::CrossTo(flag.x));
+                } else {
+                    self.run_along(&mut plan, (perch, place), flag.x, speed);
+                }
                 let stops_there = self.energy < 0.35 || fastrand::f32() < 0.25;
-                if stops_there || took_flag {
+                if !hangs && (stops_there || took_flag) {
                     break;
                 }
                 // He is in the flow, so he only touches it and runs on to the next.
@@ -380,6 +404,8 @@ impl Mind {
             };
             if world.perches[perch].is_top() {
                 self.run_along(&mut plan, (perch, place), link.leave.x, speed);
+            } else if world.perches[perch].is_under() {
+                plan.push(Step::CrossTo(link.leave.x));
             } else {
                 plan.push(Step::ClimbTo(link.leave.y));
             }
@@ -471,6 +497,10 @@ impl Mind {
                 }
                 plan.push(Step::Jump(leap));
             }
+            Way::Reach => plan.push(Step::Reach {
+                to: link.to,
+                place: link.arrive,
+            }),
             Way::LetGo => plan.push(Step::LetGo(leap)),
             Way::PullUp => {
                 plan.push(Step::PullUp { to: link.to });

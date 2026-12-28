@@ -85,7 +85,12 @@ pub fn scene(painter: &Painter, world: &World, run: &Run) {
         }
     }
     let brush = Brush { painter };
-    flag(&brush, run.mind.flag, run.breath);
+    let place = run.mind.flag;
+    match world.bar_above(place) {
+        // Under the top bar it hangs upside down, in reach of his hands.
+        Some(bar) => flag(&brush, pos2(place.x, bar), 1.0, run.breath),
+        None => flag(&brush, place, -1.0, run.breath),
+    }
     if let Some(rope) = run.rope {
         // Pink like his scarf, so that nobody takes it for a very long arm.
         let hand = run.skeleton().near_arm[2];
@@ -97,13 +102,13 @@ pub fn scene(painter: &Painter, world: &World, run: &Run) {
 }
 
 /// A small pink flag marks the place he is trying to reach.
-fn flag(brush: &Brush, foot: Pos2, time: f32) {
-    let top = foot - vec2(0.0, 32.0);
+fn flag(brush: &Brush, foot: Pos2, up_or_down: f32, time: f32) {
+    let top = foot + vec2(0.0, 32.0 * up_or_down);
     let wave = (time * std::f32::consts::TAU).sin();
     let cloth = [
-        top + vec2(0.0, 5.0),
-        top + vec2(9.0, 4.0 + wave),
-        top + vec2(20.0, 7.0 - wave),
+        top - vec2(0.0, 5.0 * up_or_down),
+        top + vec2(9.0, wave - 4.0 * up_or_down),
+        top + vec2(20.0, -wave - 7.0 * up_or_down),
     ];
     brush.pale_edge(&[foot, top], &[3.4, 2.0]);
     brush.edged_stroke(&cloth, &[10.0, 7.0, 1.0], PINK);
