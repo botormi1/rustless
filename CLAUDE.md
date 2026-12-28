@@ -14,3 +14,5 @@ A native Rust desktop character called Run. macOS first, Windows later.
 - Never save, log or send what is on the user's screen, and never commit
   screenshots of a real desktop.
 - Before committing, run `cargo fmt`, `cargo clippy` and `cargo test`.
+- Run is peak human, not superhuman. The limits for jumps and drops are at the top of
+  `world.rs`, in his own units: he is 67 units tall, so a metre is about 38 units.

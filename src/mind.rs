@@ -3,8 +3,9 @@
 //! The mind never moves the body. It only writes a short plan, a list of steps,
 //! and the body in `run.rs` carries it out.
 
-use crate::parkour::{self, Choice, Landing, Situation, arrival_x};
-use crate::world::{Link, Way, World, random_between};
+use crate::parkour::{self, Condition, Landing};
+use crate::rope::Swing;
+use crate::world::{Link, STANDING_ROOM, Surface, Way, World, launch, random_between};
 use eframe::egui::{Pos2, pos2};
 use std::collections::VecDeque;
 
@@ -22,26 +23,40 @@ pub enum Step {
     /// Turn towards the right (1.0) or the left (-1.0).
     Face(f32),
     Jump(Leap),
-    /// Climb the wall he is holding on to, up to this height.
+    /// Climb up or down the wall he is holding on to, to this height.
     ClimbTo(f32),
-    /// Get from hanging on the edge to standing on top of this box.
+    /// Get from hanging on the edge to standing on top.
     PullUp {
-        onto: usize,
+        to: usize,
     },
     /// Turn around at the edge and hang from it by the hands.
     LowerDown {
+        to: usize,
         hang: Pos2,
     },
     /// Let go of a wall and drop.
     LetGo(Leap),
+    /// Aim, and shoot a hook with a rope on it.
+    Shoot {
+        hook: Pos2,
+    },
+    Swing(Swing, Leap),
+    /// Be pulled up by the rope until he hangs from this place.
+    Haul {
+        to: usize,
+        hang: Pos2,
+    },
+    Rappel(Leap),
     Roll,
     Act(Gesture, f32),
 }
 
+/// A flight through the air, however it starts.
 #[derive(Clone, Copy)]
 pub struct Leap {
+    /// The number of the perch he lands on or grabs.
+    pub to: usize,
     pub land: Pos2,
-    pub onto: Onto,
     pub landing: Landing,
     /// Jump with both feet from a standstill, instead of from a run.
     pub standing: bool,
@@ -50,23 +65,15 @@ pub struct Leap {
 
 impl Leap {
     /// A plain leap. The special ones change something about it.
-    fn plain(land: Pos2, onto: Onto) -> Self {
+    fn plain(to: usize, land: Pos2) -> Self {
         Self {
+            to,
             land,
-            onto,
             landing: Landing::Soft,
             standing: false,
             flip: false,
         }
     }
-}
-
-/// What a leap ends on.
-#[derive(Clone, Copy)]
-pub enum Onto {
-    Box(usize),
-    /// A wall to hold on to, to his right (1.0) or his left (-1.0).
-    Wall(f32),
 }
 
 /// Things Run does in one place. In a plan, each comes with its length in seconds.
@@ -95,7 +102,7 @@ impl Gesture {
 /// The place he is trying to reach.
 #[derive(Clone, Copy)]
 pub struct Destination {
-    pub on_box: usize,
+    pub perch: usize,
     pub place: Pos2,
 }
 
@@ -114,7 +121,7 @@ pub struct Mind {
     /// The links he still has to take to get there.
     route: VecDeque<Link>,
     clock: f32,
-    /// When he last stood on each box.
+    /// When he last was on each perch.
     last_visit: Vec<f32>,
 }
 
@@ -127,14 +134,14 @@ impl Mind {
             style,
             just_showed_off: false,
             destination: Destination {
-                on_box: here,
+                perch: here,
                 place: position,
             },
             route: VecDeque::new(),
             clock: 0.0,
-            last_visit: vec![-60.0; world.boxes.len()],
+            last_visit: vec![-60.0; world.perches.len()],
         };
-        mind.choose_destination(world, here);
+        mind.choose_destination(world, here, position);
         mind
     }
 
@@ -154,92 +161,86 @@ impl Mind {
         self.breathless = (self.breathless + energy * 3.0).min(1.0);
     }
 
-    pub fn arrived_at(&mut self, on_box: usize) {
-        self.last_visit[on_box] = self.clock;
+    pub fn arrived_at(&mut self, perch: usize) {
+        self.last_visit[perch] = self.clock;
+    }
+
+    fn condition(&self) -> Condition {
+        Condition {
+            energy: self.energy,
+            style: self.style,
+        }
     }
 
     /// Called whenever the plan runs out. Returns the next plan.
     pub fn decide(&mut self, world: &World, here: usize, position: Pos2) -> Vec<Step> {
+        let has_room = world.headroom(position) > STANDING_ROOM;
         let goal = self.destination;
-        if here == goal.on_box && (goal.place.x - position.x).abs() < 8.0 {
-            self.choose_destination(world, here);
+        if here == goal.perch && (goal.place.x - position.x).abs() < 8.0 {
+            self.choose_destination(world, here, position);
             return self.celebrate();
         }
         // The more tired he is, the harder it gets to ignore.
         let tiredness_he_ignores = random_between(0.55, 0.85);
-        if 1.0 - self.energy > tiredness_he_ignores {
+        if has_room && 1.0 - self.energy > tiredness_he_ignores {
             return self.rest(world, here, position);
         }
-        self.travel(world, here, position)
+        self.travel(world, here, position, has_room)
     }
 
     /// Picks a place he hasn't been to for a while, and works out how to get there.
-    fn choose_destination(&mut self, world: &World, here: usize) {
+    fn choose_destination(&mut self, world: &World, here: usize, position: Pos2) {
         let mut best = 0.0;
-        for on_box in 0..world.boxes.len() {
-            let away_for = self.clock - self.last_visit[on_box];
+        for &perch in &world.destinations {
+            let away_for = self.clock - self.last_visit[perch];
             let appeal = away_for * random_between(0.3, 1.0);
-            if on_box == here || appeal <= best {
-                continue;
-            }
-            if let Some(route) = world.route(here, on_box) {
-                let area = world.boxes[on_box];
-                let x = random_between(area.left() + 25.0, area.right() - 25.0);
-                self.destination = Destination {
-                    on_box,
-                    place: pos2(x, area.top()),
-                };
-                self.route = route.into();
+            let top = &world.perches[perch];
+            let x = random_between(top.first.x + 8.0, top.last.x - 8.0);
+            let place = pos2(x, top.first.y);
+            let has_room = world.headroom(place) > STANDING_ROOM;
+            if perch != here && has_room && appeal > best {
                 best = appeal;
+                self.destination = Destination { perch, place };
             }
         }
+        let goal = (self.destination.perch, self.destination.place);
+        let route = parkour::find_route(world, (here, position), goal, self.condition());
+        self.route = route.unwrap_or_default().into();
     }
 
-    /// The next stretch of the journey.
-    fn travel(&mut self, world: &World, here: usize, position: Pos2) -> Vec<Step> {
+    /// The next stretch of the journey. It always ends on his feet, never on a wall.
+    fn travel(&mut self, world: &World, here: usize, position: Pos2, has_room: bool) -> Vec<Step> {
         let mut plan = vec![];
-        let mut on_box = here;
-        let mut x = position.x;
+        let mut perch = here;
+        let mut place = position;
         // One speed for the whole stretch, so that he moves with purpose.
         let speed = self.pace();
 
-        if fastrand::f32() < 0.05 + 0.4 * self.style * self.restlessness {
-            plan.extend(self.moment_of_fun(on_box, position));
+        if has_room && fastrand::f32() < 0.05 + 0.4 * self.style * self.restlessness {
+            plan.extend(self.moment_of_fun(here, position));
         }
-        for _ in 0..fastrand::usize(2..=3) {
+        let mut links_left = fastrand::usize(2..=4);
+        while links_left > 0 || !world.perches[perch].is_top() {
+            links_left = links_left.saturating_sub(1);
             let Some(link) = self.route.pop_front() else {
                 // The last stretch: he is on the right box already.
-                self.go_along(&mut plan, x, self.destination.place.x, speed);
+                self.run_along(&mut plan, place.x, self.destination.place.x, speed);
                 break;
             };
-            let choice = self.choose_way(world, on_box, link, x);
-            self.go_along(&mut plan, x, choice.link.from_x, speed);
-            self.take_link(&mut plan, choice, world.boxes[on_box].top());
-            on_box = link.to;
-            x = arrival_x(choice.link);
+            if world.perches[perch].is_top() {
+                self.run_along(&mut plan, place.x, link.leave.x, speed);
+            } else {
+                plan.push(Step::ClimbTo(link.leave.y));
+            }
+            self.take_link(&mut plan, world, link);
+            perch = link.to;
+            place = link.arrive;
         }
         plan
     }
 
-    /// The route says which box comes next. How to get there depends on where he
-    /// is, how he feels, and what comes after it.
-    fn choose_way(&self, world: &World, on_box: usize, link: Link, x: f32) -> Choice {
-        let after = self.route.front();
-        let situation = Situation {
-            x,
-            onward_x: after.map_or(self.destination.place.x, |next| next.from_x),
-            start: world.boxes[on_box],
-            goal: world.boxes[link.to],
-            energy: self.energy,
-            style: self.style,
-        };
-        let mut ways = world.ways(on_box, link.to);
-        ways.push(link);
-        parkour::choose(&ways, &situation).expect("there is always the way from the route")
-    }
-
     /// Runs along a box. On a long stretch he may throw in a roll for fun.
-    fn go_along(&mut self, plan: &mut Vec<Step>, from: f32, to: f32, speed: f32) {
+    fn run_along(&mut self, plan: &mut Vec<Step>, from: f32, to: f32, speed: f32) {
         if (to - from).abs() > 260.0 && self.feels_like_showing_off(1.0) {
             let middle = from + (to - from) * random_between(0.3, 0.5);
             plan.push(Step::MoveTo { x: middle, speed });
@@ -249,61 +250,75 @@ impl Mind {
     }
 
     fn feels_like_showing_off(&mut self, margin: f32) -> bool {
-        let chance = parkour::chance_of_flair(self.style, self.energy, margin);
+        let chance = parkour::chance_of_flair(self.condition(), margin);
         self.just_showed_off = !self.just_showed_off && fastrand::f32() < chance;
         self.just_showed_off
     }
 
-    /// Turns a choice into steps for the body.
-    fn take_link(&mut self, plan: &mut Vec<Step>, choice: Choice, start_y: f32) {
-        let onto = Onto::Box(choice.link.to);
-        let landing = choice.landing;
-        match choice.link.way {
-            Way::Jump { land } => {
-                let drop = land.y - start_y;
-                // Before a long drop, or a jump near his limit, he may look first.
-                let daunting = drop > 180.0 || choice.margin < 0.15;
-                if daunting && fastrand::f32() < 0.35 {
+    /// Turns a link into steps for the body.
+    fn take_link(&mut self, plan: &mut Vec<Step>, world: &World, link: Link) {
+        let goal = &world.perches[link.to];
+        // Look one move ahead: where will he be heading after this one?
+        let onward_x = self
+            .route
+            .front()
+            .map_or(self.destination.place.x, |next| next.leave.x);
+        let mut leap = Leap::plain(link.to, link.arrive);
+        if goal.is_top() {
+            leap.landing = parkour::choose_landing(&link, goal, onward_x, self.energy);
+        }
+
+        match link.way {
+            Way::Jump => {
+                let drop = link.arrive.y - link.leave.y;
+                let speed = launch(link.leave, link.arrive).0.x;
+                let margin = parkour::margin(speed, false, self.energy);
+                // Before a deep drop, or a jump near his limit, he may look first.
+                if (drop > 90.0 || margin < 0.15) && fastrand::f32() < 0.3 {
                     plan.push(Step::Act(Gesture::PeekDown, random_between(0.6, 1.3)));
                 }
-                let time_to_flip = drop > 30.0 && !choice.standing;
-                let flip = time_to_flip && self.feels_like_showing_off(choice.margin);
-                let standing = choice.standing;
-                plan.push(Step::Jump(Leap {
-                    land,
-                    onto,
-                    landing,
-                    standing,
-                    flip,
-                }));
+                if goal.is_top() {
+                    leap.standing = leap.landing == Landing::Stick
+                        && parkour::jumps_from_standstill(&link, goal, self.energy);
+                    let time_to_flip = drop > 25.0 && !leap.standing;
+                    leap.flip = time_to_flip && self.feels_like_showing_off(margin);
+                }
+                plan.push(Step::Jump(leap));
             }
-            Way::ClimbBox { grab, top, facing } => {
-                plan.push(Step::Jump(Leap::plain(grab, Onto::Wall(facing))));
-                plan.push(Step::ClimbTo(top.y));
-                plan.push(Step::PullUp {
-                    onto: choice.link.to,
-                });
+            Way::LetGo => plan.push(Step::LetGo(leap)),
+            Way::PullUp => {
+                plan.push(Step::PullUp { to: link.to });
                 if self.energy < 0.4 && fastrand::bool() {
                     plan.push(Step::Act(Gesture::CatchBreath, random_between(1.2, 2.0)));
                 }
             }
-            Way::ClimbScreen {
-                grab,
-                leave,
-                land,
-                facing,
-            } => {
-                plan.push(Step::Jump(Leap::plain(grab, Onto::Wall(facing))));
-                plan.push(Step::ClimbTo(leave.y));
-                plan.push(Step::Jump(Leap {
-                    landing,
-                    ..Leap::plain(land, onto)
-                }));
+            Way::LowerDown => {
+                if let Surface::Wall(facing) = goal.surface {
+                    plan.push(Step::Face(facing));
+                }
+                plan.push(Step::LowerDown {
+                    to: link.to,
+                    hang: link.arrive,
+                });
             }
-            Way::LowerDown { hang, land, facing } => {
-                plan.push(Step::Face(facing));
-                plan.push(Step::LowerDown { hang });
-                plan.push(Step::LetGo(Leap::plain(land, onto)));
+            Way::Swing(swing) => {
+                plan.push(Step::Face(swing.direction()));
+                plan.push(Step::Shoot { hook: swing.hook });
+                plan.push(Step::Swing(swing, leap));
+            }
+            Way::Haul { hook } => {
+                if let Surface::Wall(facing) = goal.surface {
+                    plan.push(Step::Face(facing));
+                }
+                plan.push(Step::Shoot { hook });
+                plan.push(Step::Haul {
+                    to: link.to,
+                    hang: link.arrive,
+                });
+            }
+            Way::Rappel { hook } => {
+                plan.push(Step::Shoot { hook });
+                plan.push(Step::Rappel(leap));
             }
         }
     }
@@ -312,7 +327,7 @@ impl Mind {
         let hop = |flip| {
             Step::Jump(Leap {
                 flip,
-                ..Leap::plain(position, Onto::Box(here))
+                ..Leap::plain(here, position)
             })
         };
         match fastrand::u32(0..6) {
@@ -346,10 +361,14 @@ impl Mind {
             plan.push(Step::Act(Gesture::Nap, long * 1.2));
             plan.push(Step::Act(Gesture::Stretch, 2.2));
         } else if here != 0 && fastrand::f32() < 0.6 {
-            // Sit with his legs over the nearest side. The floor (box 0) has none.
-            let area = world.boxes[here];
-            let direction = (position.x - area.center().x).signum();
-            let x = area.center().x + direction * (area.width() / 2.0 - 3.0);
+            // Sit with his legs over the nearest side. The floor (perch 0) has none.
+            let top = &world.perches[here];
+            let to_the_right = position.x > (top.first.x + top.last.x) / 2.0;
+            let (x, direction) = if to_the_right {
+                (top.last.x, 1.0)
+            } else {
+                (top.first.x, -1.0)
+            };
             plan.push(Step::MoveTo { x, speed: WALK });
             plan.push(Step::Face(direction));
             plan.push(Step::Act(Gesture::SitOnEdge, long));

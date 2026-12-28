@@ -2,7 +2,7 @@
 
 **Your windows were never just windows. They were always parkour.**
 
-![Run climbing, flipping and rolling across a made-up desktop](media/run.gif)
+![Run climbing, leaping, swinging and crawling across a made-up screen](media/run.gif)
 
 This is Run. He has a red scarf, no job and somewhere to be. Specifically, wherever
 that little flag is. When he gets there he throws a tiny party, and then the flag
@@ -15,19 +15,23 @@ moves. He has not noticed the pattern. Please don't tell him.
 - Roll out of a big fall, land carefully on a small target, or lower himself off a
   ledge by his fingertips when his legs have had enough
 - Climb the side of your screen, for lack of a door
+- Hang from one paragraph, look over his shoulder, and leap to the one behind him
+- Fire a grappling hook and swing, because walking is for cursors
+- Crawl between two menu items with what little dignity he has left
 - Pull himself up onto a paragraph
 - Stare into the abyss between two windows
 - Get completely exhausted, sit with his legs over the edge and take a nap
 
-He is restless, not tireless. We've all been there.
+He is as good as a human can be, and not one bit better. He weighs every drop, and
+his knees thank him for it. He is restless, not tireless. We've all been there.
 
 ## Things Run can't do
 
 - **Loop.** Nothing here is a recorded animation. He gets restless, tired and out
   of breath, makes his own plans, and his body works out how to move. We don't know
   what he'll do next either.
-- **Snoop.** He doesn't look at your screen. The boxes he climbs are made up for
-  now. When he meets your real windows, he only needs to know where their edges are.
+- **Snoop.** He doesn't look at your screen. The boxes he climbs are a made-up busy
+  screen for now. When he meets your real windows, he only needs to know where their edges are.
   What's inside is your business, and he is far too busy anyway.
 - **Get in your way.** Clicks go straight through him. He doesn't mind.
 
@@ -58,6 +62,7 @@ He lives on macOS. A Windows holiday home is planned.
 | `src/world.rs` | The boxes, and every way to get from one to another |
 | `src/mind.rs` | His feelings, his destination and his questionable plans |
 | `src/parkour.rs` | His judgement: which move, which landing, and whether to show off |
+| `src/rope.rs` | The hook, the rope, and just enough physics to swing |
 | `src/run.rs` | His body, doing its best to carry out those plans |
 | `src/pose.rs` | Where his knees go |
 | `src/scarf.rs` | The scarf. It gets its own file. It earned it |
@@ -69,8 +74,7 @@ Start with `src/main.rs`, then read `src/mind.rs`.
 
 - Real windows to climb on
 - Vaults and wall runs
-- A grappling hook, because of course
 - Things to collect, and things to fight
 - Appearing when you leave your desk, and acting innocent when you return
 
-*The desktop in the GIF is made up. Run's moves are not.*
+*The screen in the GIF is made up. Run's moves are not.*

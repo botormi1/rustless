@@ -9,6 +9,7 @@ mod draw;
 mod mind;
 mod parkour;
 mod pose;
+mod rope;
 mod run;
 mod scarf;
 mod world;
@@ -30,7 +31,7 @@ struct App {
 
 impl App {
     fn new(size: egui::Vec2, style: f32) -> Self {
-        let world = World::scattered(size);
+        let world = World::busy_screen(size);
         let run = Run::new(&world, style);
         Self {
             style,
@@ -45,7 +46,7 @@ impl eframe::App for App {
     /// Called once for every frame on the screen.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // When the window gets its real size, or the screen changes, start afresh.
-        let size = ui.ctx().content_rect().size();
+        let size = ui.ctx().content_rect().size() / draw::SCALE;
         if size != self.world.size && size.x > 400.0 && size.y > 300.0 {
             *self = App::new(size, self.style);
         }

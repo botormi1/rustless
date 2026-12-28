@@ -12,72 +12,105 @@ const SCARF: Color32 = Color32::from_rgb(222, 68, 52);
 /// His eye, and a thin outline that keeps him visible on dark windows.
 const PALE: Color32 = Color32::from_rgb(247, 245, 240);
 const FLAG: Color32 = Color32::from_rgb(240, 170, 40);
-const OUTLINE: f32 = 2.4;
+const OUTLINE: f32 = 3.0;
+
+/// How big Run is on the screen. At half size he is as tall as two lines of text.
+pub const SCALE: f32 = 0.5;
+
+/// Paints in Run's own units, and shrinks everything to the size of the screen.
+struct Brush<'a> {
+    painter: &'a Painter,
+}
+
+impl Brush<'_> {
+    fn line(&self, from: Pos2, to: Pos2, width: f32, color: Color32) {
+        let stroke = Stroke::new(width * SCALE, color);
+        self.painter
+            .line_segment([from * SCALE, to * SCALE], stroke);
+    }
+
+    fn dot(&self, centre: Pos2, radius: f32, color: Color32) {
+        self.painter
+            .circle_filled(centre * SCALE, radius * SCALE, color);
+    }
+
+    /// Thick lines with a dot on every joint, so that the ends are round.
+    fn limb(&self, joints: &[Pos2], width: f32, color: Color32) {
+        for pair in joints.windows(2) {
+            self.line(pair[0], pair[1], width, color);
+        }
+        for joint in joints {
+            self.dot(*joint, width / 2.0, color);
+        }
+    }
+}
 
 /// Everything that isn't drawn stays see-through, so the desktop shows behind it.
 pub fn scene(painter: &Painter, world: &World, run: &Run) {
     for area in &world.boxes {
-        painter.rect_stroke(*area, 3.0, Stroke::new(1.5, LINE), StrokeKind::Inside);
+        let outline = Stroke::new(1.0, LINE);
+        painter.rect_stroke(*area * SCALE, 2.0, outline, StrokeKind::Inside);
     }
-    flag(painter, run.mind.destination.place);
-    figure(painter, run);
+    let brush = Brush { painter };
+    flag(&brush, run.mind.destination.place);
+    if let Some(rope) = run.rope {
+        let hand = run.skeleton().near_arm[2];
+        let end = hand + (rope.hook - hand) * rope.flown;
+        brush.line(hand, end, 3.4, PALE);
+        brush.line(hand, end, 1.6, INK);
+        brush.dot(end, 3.4, INK);
+    }
+    figure(&brush, run);
 }
 
 /// A small flag marks the place he is trying to reach.
-fn flag(painter: &Painter, foot: Pos2) {
-    let top = foot - vec2(0.0, 26.0);
-    painter.line_segment([foot, top], Stroke::new(3.5, PALE));
-    painter.line_segment([foot, top], Stroke::new(1.8, FAR_INK));
-    let cloth = vec![top, top + vec2(15.0, 5.0), top + vec2(0.0, 10.0)];
-    painter.add(Shape::convex_polygon(cloth, FLAG, Stroke::new(1.0, PALE)));
+fn flag(brush: &Brush, foot: Pos2) {
+    let top = foot - vec2(0.0, 30.0);
+    brush.line(foot, top, 4.5, PALE);
+    brush.line(foot, top, 2.4, FAR_INK);
+    let cloth = [top, top + vec2(18.0, 6.0), top + vec2(0.0, 12.0)].map(|p| p * SCALE);
+    let edge = Stroke::new(0.8, PALE);
+    brush
+        .painter
+        .add(Shape::convex_polygon(cloth.to_vec(), FLAG, edge));
 }
 
-fn figure(painter: &Painter, run: &Run) {
+fn figure(brush: &Brush, run: &Run) {
     let body = run.skeleton();
     let torso = [body.hip, body.neck];
     let parts: [(&[Pos2], f32, Color32); 5] = [
-        (&body.far_arm, 4.2, FAR_INK),
-        (&body.far_leg, 5.2, FAR_INK),
-        (&body.near_leg, 5.6, INK),
+        (&body.far_arm, 4.4, FAR_INK),
+        (&body.far_leg, 5.4, FAR_INK),
+        (&body.near_leg, 5.8, INK),
         (&torso, 8.5, INK),
-        (&body.near_arm, 4.4, INK),
+        (&body.near_arm, 4.6, INK),
     ];
 
     for (joints, width, _) in parts {
-        limb(painter, joints, width + OUTLINE, PALE);
+        brush.limb(joints, width + OUTLINE, PALE);
     }
-    painter.circle_filled(body.head, 7.6 + OUTLINE / 2.0, PALE);
+    brush.dot(body.head, 7.6 + OUTLINE / 2.0, PALE);
 
     for (joints, width, color) in parts {
-        limb(painter, joints, width, color);
+        brush.limb(joints, width, color);
     }
-    painter.circle_filled(body.head, 7.6, INK);
-    scarf(painter, &run.scarf.points);
+    brush.dot(body.head, 7.6, INK);
+    scarf(brush, &run.scarf.points);
     // The near arm once more, because it hangs in front of the scarf.
-    limb(painter, &body.near_arm, 4.4, INK);
+    brush.limb(&body.near_arm, 4.6, INK);
 
     if run.eyes_closed {
-        let half = vec2(1.6, 0.0);
-        painter.line_segment([body.eye - half, body.eye + half], Stroke::new(1.0, PALE));
+        let half = vec2(1.8, 0.0);
+        brush.line(body.eye - half, body.eye + half, 1.4, PALE);
     } else {
-        painter.circle_filled(body.eye, 1.7, PALE);
-    }
-}
-
-/// Thick lines with a dot on every joint, so that the ends are round.
-fn limb(painter: &Painter, joints: &[Pos2], width: f32, color: Color32) {
-    for pair in joints.windows(2) {
-        painter.line_segment([pair[0], pair[1]], Stroke::new(width, color));
-    }
-    for joint in joints {
-        painter.circle_filled(*joint, width / 2.0, color);
+        brush.dot(body.eye, 1.9, PALE);
     }
 }
 
 /// Wide at the neck, narrow at the tail.
-fn scarf(painter: &Painter, points: &[Pos2]) {
-    painter.circle_filled(points[0], 4.6, SCARF);
+fn scarf(brush: &Brush, points: &[Pos2]) {
+    brush.dot(points[0], 4.8, SCARF);
     for (i, pair) in points.windows(2).enumerate() {
-        limb(painter, pair, 5.4 - 0.4 * i as f32, SCARF);
+        brush.limb(pair, 5.8 - 0.4 * i as f32, SCARF);
     }
 }
