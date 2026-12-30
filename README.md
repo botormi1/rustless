@@ -153,4 +153,7 @@ for sharing it:
 > The data used in this project was obtained from mocap.cs.cmu.edu. The database was
 > created with funding from NSF EIA-0196217.
 
+The recordings in `src/moves` follow Carnegie Mellon's terms. Everything else is under the
+[MIT License](LICENSE).
+
 *The screen in the GIF is made up. What Run does on it is not.*
