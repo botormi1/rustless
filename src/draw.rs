@@ -3,8 +3,11 @@
 //! There are only three colours: ink, a pale edge that keeps him visible on dark
 //! windows, and pink for his scarf and for the flag that he is after.
 
+use crate::feelings::Kind;
 use crate::mind::Gesture;
+use crate::parkour::Landing;
 use crate::pose::HEAD_RADIUS;
+use crate::route::Hold;
 use crate::run::{Action, Run};
 use crate::world::World;
 use eframe::egui::{Color32, Painter, Pos2, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
@@ -210,10 +213,27 @@ enum Mood {
 impl Mood {
     fn of(run: &Run) -> Mood {
         match run.action {
-            Action::Act(Gesture::Cheer | Gesture::Laugh | Gesture::Wave, _) => Mood::Happy,
+            Action::Act(Gesture::Cheer, _)
+            | Action::Hang {
+                hold: Hold::OneHand,
+                ..
+            } => Mood::Happy,
             _ if run.eyes_closed => Mood::Asleep,
+            // Half closed, as if he was a bit bored.
+            Action::Act(Gesture::ActCasual, _) => Mood::Tired,
+            Action::Slip { .. }
+            | Action::Fallen { .. }
+            | Action::Act(Gesture::Teeter | Gesture::Brace, _)
+            | Action::Hang {
+                hold: Hold::Caught, ..
+            } => Mood::Startled,
+            // Open and calm, whatever he feels: did you see that?
+            Action::Act(Gesture::LookAtYou, _) => Mood::Calm,
+            // From the slip to the ground.
+            Action::Fly { leap, .. } if leap.landing == Landing::Bottom => Mood::Startled,
             Action::Fly { .. } if run.velocity.y > 330.0 => Mood::Startled,
             _ if run.mind.energy < 0.3 => Mood::Tired,
+            _ if run.mind.feelings.leading() == Some(Kind::Cross) => Mood::Keen,
             Action::PullUp { .. } | Action::WindUp { .. } | Action::Climb { .. } => Mood::Keen,
             _ => Mood::Calm,
         }

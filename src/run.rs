@@ -1,12 +1,15 @@
 //! Run himself: his body, and how it carries out the plans his mind makes.
 
-use crate::mind::{Gesture, Leap, Mind, Step, Trick, length_of};
-use crate::parkour::{BAR_SPEED, Landing};
+use crate::feelings::Reason;
+use crate::mind::{Gesture, Mind};
+use crate::parkour::{self, BAR_SPEED, Landing};
 use crate::pose::{
     BAR_STRIDE, CLIMB_STRIDE, CRAWL_STRIDE, Pose, Skeleton, smooth as ease, stride_length, struggle,
 };
 use crate::rope::{GRIP_HEIGHT, Swing};
+use crate::route::{Care, Hold, JOG, Leap, Step, Trick, length_of};
 use crate::scarf::Scarf;
+use crate::story::{Event, Omen, Reaction, Why};
 use crate::world::{
     BAR_HEIGHT, CRAWLING_ROOM, GRAVITY, HAND_HEIGHT, Perch, STANDING_ROOM, Surface, WALL_GAP,
     World, launch, random_between, time_to_fall,
@@ -24,6 +27,12 @@ const FASTEST_FALL: f32 = 470.0;
 const CRAWL_SPEED: f32 = 60.0;
 /// How quickly he slows down while he slides under something.
 const SLIDING_FRICTION: f32 = 170.0;
+/// How long he lies there after a fall before he moves again.
+const TIME_ON_THE_GROUND: f32 = 1.4;
+/// How long his last hand still holds before he falls.
+const TIME_TO_SLIP: f32 = 0.55;
+/// After this many seconds of climbing without a break, he needs one.
+const LONG_CLIMB: f32 = 5.5;
 
 /// What his body is doing right now.
 #[derive(Clone, Copy)]
@@ -93,7 +102,32 @@ pub enum Action {
         trick: Trick,
         seconds: f32,
     },
+    /// Hanging still.
+    Hang {
+        hold: Hold,
+        grip: Grip,
+        seconds: f32,
+    },
+    /// Only one hand is left, and it is sliding off.
+    Slip {
+        why: Why,
+        to: usize,
+        land: Pos2,
+    },
+    /// Down on the ground after a fall.
+    Fallen {
+        landing: Landing,
+    },
     Act(Gesture, f32),
+}
+
+/// What he holds while he hangs still.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Grip {
+    Edge,
+    /// Somewhere in the middle of a wall.
+    Wall,
+    Bar,
 }
 
 /// The rope between his hand and the hook.
@@ -141,9 +175,18 @@ pub struct Run {
     pub sway: f32,
     pub breath: f32,
     pub eyes_closed: bool,
+    /// 1.0 while he looks at you as he runs, to see whether you see him.
+    pub glance: f32,
     pub mind: Mind,
     pub scarf: Scarf,
     plan: VecDeque<Step>,
+    /// How the next jump or trick will go.
+    omen: Omen,
+    /// Why he will fall when he comes down, if he will.
+    falls_because: Option<Why>,
+    /// How much of his strength the current jump takes.
+    effort: f32,
+    climbing_for: f32,
     next_blink: f32,
     pose: Pose,
     /// What is left of the previous pose. It fades, so poses flow into each other.
@@ -158,6 +201,9 @@ impl Run {
     /// Puts him into a new world, because the windows have moved. If the ground is still
     /// there he hardly notices. If it is gone, he falls down to whatever is below.
     pub fn move_to(&mut self, before: &World, world: &World) {
+        if self.is_on_his_feet() && self.keep_plan(before, world) {
+            return;
+        }
         let old_perch = self.perch;
         let feet = self.position;
         // The top bar is always there, so he can go on hanging from it.
@@ -200,6 +246,8 @@ impl Run {
         self.mind.look_again(before, world, perch, land);
         let depth = land.y - feet.y;
         let was_busy = self.on_wall || !self.is_on_his_feet();
+        let (old, new) = (&before.perches[old_perch], &world.perches[perch]);
+        let ground_moved = !was_busy && old.is_same_as(new) && old.first.distance(new.first) > 4.0;
         self.on_wall = false;
         self.grabs_next = false;
         if depth > 4.0 {
@@ -217,6 +265,76 @@ impl Run {
                 self.velocity.y = 0.0;
                 self.start(Action::Stand { seconds: 0.1 });
             }
+            if ground_moved {
+                self.tell_mind(Event::GroundMoved, world);
+                self.start_next_step(world);
+            }
+        }
+    }
+
+    /// Mostly something changes far away from him, and then he just carries on. Returns
+    /// false if his plan doesn't work any more.
+    fn keep_plan(&mut self, before: &World, world: &World) -> bool {
+        let new_number = |old: usize| {
+            let old = &before.perches[old];
+            world.perches.iter().position(|new| {
+                new.is_same_as(old)
+                    && new.first.distance(old.first) < 1.0
+                    && new.last.distance(old.last) < 1.0
+            })
+        };
+        let Some(here) = new_number(self.perch) else {
+            return false;
+        };
+        let mut plan = self.plan.clone();
+        for step in &mut plan {
+            let (to, place) = match step {
+                Step::Jump(leap) | Step::LetGo(leap) | Step::Swing(_, leap) => {
+                    (&mut leap.to, leap.land)
+                }
+                Step::Reach { to, place } => (to, *place),
+                Step::LowerDown { to, hang } | Step::ClimbRope { to, hang } => (to, *hang),
+                Step::PullUp { to, .. } => match new_number(*to) {
+                    Some(new) => {
+                        *to = new;
+                        continue;
+                    }
+                    None => return false,
+                },
+                _ => continue,
+            };
+            let Some(new) = new_number(*to) else {
+                return false;
+            };
+            *to = new;
+            // A trick on the spot needs no way. Everything else does.
+            if new != here && !world.has_link_to(new, place) {
+                return false;
+            }
+        }
+        if !self.mind.keep_route(world, &new_number) {
+            return false;
+        }
+        self.plan = plan;
+        self.perch = here;
+        true
+    }
+
+    /// Tells the mind what has happened, and does what it says about it.
+    fn tell_mind(&mut self, event: Event, world: &World) {
+        match self.mind.notice(event, world, self.perch, self.position) {
+            Reaction::CarryOn => {}
+            Reaction::First(steps) => self.do_first(steps),
+            Reaction::Instead(steps) => {
+                self.plan = steps.into();
+                self.mind.forget_plan();
+            }
+        }
+    }
+
+    fn do_first(&mut self, steps: Vec<Step>) {
+        for step in steps.into_iter().rev() {
+            self.plan.push_front(step);
         }
     }
 
@@ -251,9 +369,14 @@ impl Run {
             sway: 0.0,
             breath: 0.0,
             eyes_closed: false,
+            glance: 0.0,
             mind: Mind::new(world, perch, position, style),
             scarf: Scarf::new(position - vec2(0.0, 50.0)),
             plan: VecDeque::new(),
+            omen: Omen::Clean,
+            falls_because: None,
+            effort: 0.0,
+            climbing_for: 0.0,
             next_blink: 2.0,
             pose: Pose::default(),
             leftover: Pose::default(),
@@ -284,7 +407,7 @@ impl Run {
         self.update_rope(dt);
         self.update_low(dt, world);
         self.update_gaze(dt);
-        self.update_feelings(dt);
+        self.update_feelings(dt, world);
         self.update_details(dt, speed_before);
         self.update_pose(dt);
         // In the air, on a wall or half over an edge, the scarf has nothing to rest on.
@@ -421,7 +544,44 @@ impl Run {
             }
             Action::Trick { seconds, .. } => {
                 self.position.x += self.velocity.x * dt;
-                self.action_time >= seconds
+                if let Some(why) = self.falls_because
+                    && self.action_time > 0.7 * seconds
+                {
+                    self.fall(world, why, Landing::Nose);
+                    return false;
+                }
+                let is_done = self.action_time >= seconds;
+                if is_done {
+                    self.tell_mind(Event::DidTrick, world);
+                }
+                is_done
+            }
+            Action::Hang { hold, seconds, .. } => {
+                let is_done = self.action_time >= seconds;
+                if is_done && hold == Hold::Caught {
+                    self.tell_mind(Event::CaughtHimself, world);
+                }
+                is_done
+            }
+            Action::Slip { why, to, land } => {
+                if self.action_time >= TIME_TO_SLIP {
+                    self.on_wall = false;
+                    self.grabs_next = false;
+                    self.falls_because = Some(why);
+                    let seconds = (2.0 * (land.y - self.position.y) / GRAVITY).sqrt();
+                    self.velocity = vec2((land.x - self.position.x) / seconds, 0.0);
+                    let leap = Leap {
+                        landing: Landing::Bottom,
+                        ..Leap::plain(to, land)
+                    };
+                    self.start(Action::Fly { leap, seconds });
+                }
+                false
+            }
+            Action::Fallen { .. } => {
+                self.velocity.x = approach(self.velocity.x, 0.0, 420.0 * dt);
+                self.position.x += self.velocity.x * dt;
+                self.action_time >= TIME_ON_THE_GROUND
             }
             Action::LowerDown { to, hang, seconds } => {
                 let progress = self.action_time / seconds;
@@ -468,6 +628,7 @@ impl Run {
     fn begin(&mut self, step: Step, world: &World) -> bool {
         match step {
             Step::MoveTo { x, speed } => {
+                self.omen = self.see_omen(world, x);
                 if (x - self.position.x).abs() <= 3.0 {
                     return false;
                 }
@@ -478,7 +639,19 @@ impl Run {
                 self.facing = direction;
                 return false;
             }
-            Step::Jump(leap) => {
+            Step::Jump(mut leap) => {
+                match std::mem::replace(&mut self.omen, Omen::Clean) {
+                    Omen::LosesHisNerve => {
+                        self.lose_his_nerve(leap);
+                        return false;
+                    }
+                    Omen::WillFall(why) => {
+                        self.falls_because = Some(why);
+                        leap.landing = Landing::Nose;
+                        leap.standing = false;
+                    }
+                    Omen::Clean | Omen::LooksAtYou => {}
+                }
                 // On a wall he only turns around when he lets go.
                 if !self.on_wall {
                     self.face_landing(world, leap);
@@ -520,15 +693,29 @@ impl Run {
                     seconds,
                 });
             }
-            Step::PullUp { to } => {
+            Step::PullUp { to, care } => {
                 self.edge_y = world.perches[to].first.y;
-                let seconds = 1.15 - 0.68 * self.mind.energy;
+                if care == Care::None {
+                    let can_fall = self.ground_to_fall_on(world).is_some();
+                    let steps = self.mind.before_pull_up(to, self.position, can_fall);
+                    self.do_first(steps);
+                    return false;
+                }
+                let slower = if care == Care::Slow { 2.2 } else { 1.0 };
                 self.start(Action::PullUp {
                     to,
                     from: self.position,
-                    seconds,
+                    seconds: slower * (1.15 - 0.68 * self.mind.energy),
                 });
             }
+            Step::Hang(hold, seconds, reason) => {
+                self.mind.tell(&format!("{hold:?}, because: {reason:?}"));
+                self.hang(world, hold, seconds);
+            }
+            Step::SlipOff { why } => match (why, self.ground_to_fall_on(world)) {
+                (Some(why), Some((to, land))) => self.start(Action::Slip { why, to, land }),
+                _ => self.hang(world, Hold::Caught, 0.7),
+            },
             Step::LowerDown { to, hang } => {
                 self.edge_y = self.position.y;
                 self.velocity = Vec2::ZERO;
@@ -560,14 +747,133 @@ impl Run {
                 self.rope = Some(Rope { hook, flown: 1.0 });
                 return false;
             }
-            Step::Trick(trick) => return self.start_trick(world, trick),
+            Step::Trick(trick) => {
+                if let Omen::WillFall(why) = std::mem::replace(&mut self.omen, Omen::Clean) {
+                    self.falls_because = Some(why);
+                }
+                let starts = self.start_trick(world, trick);
+                if !starts {
+                    self.falls_because = None;
+                    self.mind.trick_to_repeat = None;
+                }
+                return starts;
+            }
             Step::TakeFlag => {
                 self.mind.take_flag();
                 return false;
             }
-            Step::Act(gesture, seconds) => self.start(Action::Act(gesture, seconds)),
+            Step::Act(gesture, seconds, reason) => {
+                self.mind.tell(&format!("{gesture:?}, because: {reason:?}"));
+                self.start(Action::Act(gesture, seconds));
+            }
         }
         true
+    }
+
+    /// Asks his mind how the jump or the trick after this run will go. That is known early,
+    /// so that you can see it coming.
+    fn see_omen(&mut self, world: &World, x: f32) -> Omen {
+        let next = self.plan.front().copied();
+        let trick_ends = match next {
+            Some(Step::Trick(trick)) => Some(x + self.direction_to(x) * length_of(trick)),
+            Some(Step::Jump(leap)) if leap.to == self.perch && leap.trick.is_some() => {
+                Some(leap.land.x)
+            }
+            _ => None,
+        };
+        if let Some(end) = trick_ends {
+            // Nobody should fall half over an edge.
+            return match self.mind.before_trick() {
+                Omen::WillFall(_) if !world.perches[self.perch].has_room_around(end, 60.0) => {
+                    Omen::LooksAtYou
+                }
+                omen => omen,
+            };
+        }
+        let Some(Step::Jump(leap)) = next else {
+            return Omen::Clean;
+        };
+        if self.on_wall || leap.standing || leap.to == self.perch {
+            return Omen::Clean;
+        }
+        let from = pos2(x, self.position.y);
+        let speed = launch(from, leap.land).0.x;
+        let margin = parkour::margin(speed, false, self.mind.energy);
+        let goal = &world.perches[leap.to];
+        let run_up = x - (leap.land.x - x).signum() * 120.0;
+        match self.mind.before_jump(margin.clamp(0.0, 1.0)) {
+            Omen::WillFall(_) if !goal.is_top() || !goal.has_room_around(leap.land.x, 60.0) => {
+                Omen::Clean
+            }
+            Omen::LosesHisNerve if !world.perches[self.perch].has_room_around(run_up, 5.0) => {
+                Omen::Clean
+            }
+            omen => omen,
+        }
+    }
+
+    fn direction_to(&self, x: f32) -> f32 {
+        if (x - self.position.x).abs() < 3.0 {
+            self.facing
+        } else {
+            (x - self.position.x).signum()
+        }
+    }
+
+    /// He stops at the very edge, goes back, and takes a proper run at it.
+    fn lose_his_nerve(&mut self, leap: Leap) {
+        let edge = self.position.x;
+        let direction = (leap.land.x - edge).signum();
+        self.do_first(vec![
+            Step::Act(Gesture::Teeter, 1.1, Reason::LostHisNerve),
+            Step::MoveTo {
+                x: edge - direction * 120.0,
+                speed: JOG,
+            },
+            Step::Face(direction),
+            Step::Act(Gesture::GetReady, 0.6, Reason::LostHisNerve),
+            Step::MoveTo {
+                x: edge,
+                speed: 290.0,
+            },
+            Step::Jump(leap),
+        ]);
+    }
+
+    /// Where he would land if he let go now, a little away from the wall.
+    fn ground_to_fall_on(&self, world: &World) -> Option<(usize, Pos2)> {
+        world.ground_below(self.position - vec2(self.facing * 12.0, 0.0))
+    }
+
+    fn hang(&mut self, world: &World, hold: Hold, seconds: f32) {
+        let edge = self.position.y - self.edge_y;
+        let grip = if world.perches[self.perch].is_under() {
+            Grip::Bar
+        } else if (edge - HAND_HEIGHT).abs() < 8.0 {
+            Grip::Edge
+        } else {
+            Grip::Wall
+        };
+        self.velocity = Vec2::ZERO;
+        self.start(Action::Hang {
+            hold,
+            grip,
+            seconds,
+        });
+    }
+
+    /// He hits the ground, and not with his feet.
+    fn fall(&mut self, world: &World, why: Why, landing: Landing) {
+        self.falls_because = None;
+        let trick = match self.action {
+            Action::Trick { trick, .. } => Some(trick),
+            Action::Fly { leap, .. } if leap.to == self.perch => leap.trick,
+            _ => None,
+        };
+        self.mind.trick_to_repeat = trick.map(|trick| (trick, self.facing));
+        self.velocity = vec2(self.velocity.x * 0.7, 0.0);
+        self.start(Action::Fallen { landing });
+        self.tell_mind(Event::Fell { why, landing }, world);
     }
 
     fn start(&mut self, action: Action) {
@@ -618,7 +924,7 @@ impl Run {
     fn keeps_speed_at(&self, x: f32) -> bool {
         let next = self.plan.iter().find(|s| !matches!(s, Step::TakeFlag));
         match next {
-            Some(Step::Jump(leap)) if leap.standing => false,
+            Some(Step::Jump(leap)) if leap.standing || self.omen == Omen::LosesHisNerve => false,
             Some(Step::Jump(leap)) => (leap.land.x - x) * self.facing > 0.0,
             Some(Step::MoveTo { x: next, .. }) => (next - x) * self.facing > 0.0,
             Some(Step::Swing(swing, _)) => swing.direction() == self.facing,
@@ -656,6 +962,7 @@ impl Run {
         self.grabs_next = !world.perches[leap.to].is_top();
         let (velocity, mut seconds) = launch(self.position, leap.land);
         self.velocity = velocity;
+        self.effort = 1.0 - parkour::margin(velocity.x, leap.standing, self.mind.energy);
         let on_the_spot = leap.to == self.perch && (leap.land.x - self.position.x).abs() < 20.0;
         if on_the_spot {
             // Vary the height, go higher for a trick, but don't hit a ceiling.
@@ -675,6 +982,9 @@ impl Run {
             leap.trick = None;
         }
         self.mind.spend(0.02);
+        if self.grabs_next {
+            self.edge_y = edge_of(&world.perches[leap.to]);
+        }
         self.start(Action::Fly { leap, seconds });
     }
 
@@ -683,8 +993,21 @@ impl Run {
         self.position.y = leap.land.y;
         self.velocity.y = 0.0;
         if world.perches[leap.to].is_top() {
+            if let Some(why) = self.falls_because {
+                self.fall(world, why, leap.landing);
+                self.arrive_on(leap.to);
+                return;
+            }
+            let did_trick = leap.trick.is_some() && leap.to == self.perch;
             self.arrive_on(leap.to);
             self.land(world, leap.landing, impact);
+            let effort = self.effort;
+            let event = if did_trick {
+                Event::DidTrick
+            } else {
+                Event::Landed { effort }
+            };
+            self.tell_mind(event, world);
         } else {
             self.grab(world, leap.to, leap.land);
             self.start_next_step(world);
@@ -697,6 +1020,7 @@ impl Run {
         self.velocity = Vec2::ZERO;
         self.on_wall = true;
         self.wall_below = world.perches[wall].wall_end - self.position.y;
+        self.edge_y = edge_of(&world.perches[wall]);
         // Both hands are high at this moment of a climb, just like when he catches hold.
         self.stride = 0.35;
         self.arrive_on(wall);
@@ -812,6 +1136,7 @@ impl Run {
         self.position.y = world.perches[to].first.y;
         self.arrive_on(to);
         self.mind.spend(0.02);
+        self.tell_mind(Event::GotUp, world);
         true
     }
 
@@ -874,7 +1199,28 @@ impl Run {
         self.position.x = self.position.x.clamp(ground.first.x, ground.last.x);
     }
 
-    fn update_feelings(&mut self, dt: f32) {
+    fn update_feelings(&mut self, dt: f32, world: &World) {
+        self.climbing_for = match self.action {
+            Action::Climb { .. } | Action::Cross { .. } => self.climbing_for + dt,
+            _ if self.on_wall => self.climbing_for,
+            Action::Hang { .. } | Action::PullUp { .. } | Action::Reach { .. } => self.climbing_for,
+            _ => 0.0,
+        };
+        // On a long climb he stops once to look how far he has come.
+        if self.climbing_for > LONG_CLIMB && self.rope.is_none() {
+            let rest_of_the_way = match self.action {
+                Action::Climb { to_y } => Some(Step::ClimbTo(to_y)),
+                Action::Cross { x } => Some(Step::CrossTo(x)),
+                _ => None,
+            };
+            if let Some(step) = rest_of_the_way {
+                // Once is enough until he has stood on his feet again.
+                self.climbing_for = f32::NEG_INFINITY;
+                self.plan.push_front(step);
+                self.tell_mind(Event::LongHaul, world);
+                self.start_next_step(world);
+            }
+        }
         let resting = matches!(self.action, Action::Act(gesture, _) if gesture.is_restful());
         let effort = if self.on_wall {
             0.6
@@ -899,6 +1245,17 @@ impl Run {
                 random_between(1.5, 5.5)
             };
         }
+        // A blink would hide the best part.
+        let stares = match self.action {
+            Action::Slip { .. } | Action::Fallen { .. } | Action::Act(Gesture::LookAtYou, _) => {
+                true
+            }
+            Action::Fly { leap, .. } => leap.landing == Landing::Bottom,
+            _ => false,
+        };
+        if stares {
+            self.next_blink = self.next_blink.max(0.3);
+        }
         let napping = matches!(self.action, Action::Act(Gesture::Nap, _));
         self.eyes_closed = napping || self.next_blink < 0.0;
 
@@ -907,10 +1264,23 @@ impl Run {
         let turning_speed = if in_the_air { 11.0 } else { 13.0 };
         self.turn = approach(self.turn, self.facing, turning_speed * dt);
 
+        let shows_off = matches!(
+            self.omen,
+            Omen::LooksAtYou | Omen::WillFall(Why::ShowingOff)
+        );
+        let looks_at_you = shows_off && matches!(self.action, Action::Move { .. });
+        self.glance = approach(self.glance, f32::from(looks_at_you), 6.0 * dt);
+
         let on_foot = matches!(self.action, Action::Move { .. } | Action::Stand { .. });
         let push = (self.velocity.x - speed_before) / dt * self.facing;
         let wanted_sway = if on_foot {
-            (push / 2600.0).clamp(-0.38, 0.3)
+            // In a hurry his head is faster than his feet.
+            let hurry = if self.omen == Omen::WillFall(Why::Hurrying) {
+                0.3
+            } else {
+                0.0
+            };
+            (push / 2600.0).clamp(-0.38, 0.3) + hurry
         } else {
             0.0
         };
@@ -932,7 +1302,9 @@ impl Run {
 
     fn update_pose(&mut self, dt: f32) {
         self.leftover = self.leftover.plus(self.leftover, -fade(11.0, dt));
-        self.pose = Pose::of(self).plus(self.leftover, 1.0);
+        let mut pose = Pose::of(self).plus(self.leftover, 1.0);
+        pose.hold_the_edge(self);
+        self.pose = pose;
         // When one pose flows into another, a foot could dip into the floor.
         let on_the_floor = match self.action {
             Action::Act(gesture, _) => gesture != Gesture::SitOnEdge,
@@ -940,6 +1312,7 @@ impl Run {
             | Action::Move { .. }
             | Action::WindUp { .. }
             | Action::Land { .. }
+            | Action::Fallen { .. }
             | Action::Trick { .. } => !self.on_wall,
             _ => false,
         };
@@ -957,6 +1330,15 @@ fn approach(value: f32, target: f32, most: f32) -> f32 {
 /// How much of a gap to close this frame, so motion looks the same at any frame rate.
 fn fade(speed: f32, dt: f32) -> f32 {
     1.0 - (-speed * dt).exp()
+}
+
+/// The top edge of a wall. A bar has none, so there it is endlessly far up.
+fn edge_of(perch: &Perch) -> f32 {
+    if perch.is_under() {
+        f32::NEG_INFINITY
+    } else {
+        perch.first.y.min(perch.last.y) - HAND_HEIGHT
+    }
 }
 
 #[cfg(test)]
@@ -979,6 +1361,31 @@ mod tests {
             // Knees bend backwards and elbows bend forwards.
             let bend = (upper.x * lower.y - upper.y * lower.x) / (half * half) * bends;
             assert!(bend > -0.45, "a joint bends {bend} the wrong way");
+        }
+    }
+
+    #[test]
+    fn his_hands_stay_on_the_edge_when_he_pulls_himself_up() {
+        fastrand::seed(3);
+        let world = World::busy_screen(vec2(3024.0, 1770.0));
+        let mut run = Run::new(&world, 0.8);
+        (run.facing, run.turn) = (1.0, 1.0);
+        let from = run.position;
+        run.edge_y = from.y - HAND_HEIGHT;
+        let edge = pos2(from.x + WALL_GAP, run.edge_y);
+        run.action = Action::PullUp {
+            to: 0,
+            from,
+            seconds: 1.0,
+        };
+        for step in 0..=70 {
+            run.action_time = step as f32 / 100.0;
+            run.position = run.over_the_edge(from, run.edge_y, run.action_time);
+            run.pose = Pose::of(&run);
+            let body = run.skeleton();
+            for hand in [body.near_arm[2], body.far_arm[2]] {
+                assert!(hand.distance(edge) < 5.0, "{hand} doesn't hold {edge}");
+            }
         }
     }
 
@@ -1027,5 +1434,74 @@ mod tests {
         assert!(seen > world.boxes.len(), "he should get around");
         assert!(share(moving) > 0.35, "he is restless");
         assert!(share(resting) > 0.05, "but not tireless");
+    }
+
+    /// Hands that hold must stay on the edge, and nothing on the ground may float.
+    fn check_contact(run: &Run) {
+        let body = run.skeleton();
+        match run.action {
+            Action::Hang {
+                hold,
+                grip: Grip::Edge,
+                ..
+            } if run.action_time > 0.4 => {
+                let edge = pos2(run.position.x + run.facing * WALL_GAP, run.edge_y);
+                let gap = body.near_arm[2].distance(edge);
+                assert!(gap < 1.5, "{hold:?}: his hand is {gap} away from the edge");
+            }
+            Action::Climb { .. } => {
+                for hand in [body.near_arm[2], body.far_arm[2]] {
+                    let above = run.edge_y - hand.y;
+                    assert!(above < 1.0, "his hand is {above} above the edge");
+                }
+            }
+            // A cheer is made of little jumps.
+            Action::Act(Gesture::Cheer, _) => {}
+            Action::Fallen { .. } | Action::Act(..) if run.action_time > 0.4 => {
+                let limbs = [body.near_leg, body.far_leg, body.near_arm, body.far_arm];
+                let lowest = limbs.as_flattened().iter().map(|point| point.y);
+                let gap = run.position.y - lowest.fold(f32::MIN, f32::max);
+                assert!(gap < 3.0, "he floats {gap} above the ground");
+            }
+            _ => {}
+        }
+    }
+
+    /// He shows off, falls, looks whether you have seen it, and tries again.
+    #[test]
+    fn he_falls_and_tries_again() {
+        fastrand::seed(5);
+        let world = World::busy_screen(vec2(3024.0, 1770.0));
+        let mut run = Run::new(&world, 0.5);
+        let (mut falls, mut looks, mut cheers, mut was) = (0, 0, 0, false);
+        let mut seconds_since_fall = f32::INFINITY;
+        let mut closest = f32::INFINITY;
+        for _ in 0..60 * 60 * 120 {
+            run.update(1.0 / 120.0, &world);
+            check_contact(&run);
+            seconds_since_fall += 1.0 / 120.0;
+            let is = matches!(
+                run.action,
+                Action::Fallen { .. } | Action::Act(Gesture::LookAtYou | Gesture::Cheer, _)
+            );
+            if is && !was {
+                match run.action {
+                    Action::Fallen { .. } => {
+                        closest = closest.min(seconds_since_fall);
+                        falls += 1;
+                        seconds_since_fall = 0.0;
+                    }
+                    Action::Act(Gesture::Cheer, _) => cheers += 1,
+                    _ if seconds_since_fall < 5.0 => looks += 1,
+                    _ => {}
+                }
+            }
+            was = is;
+        }
+        println!("{falls} falls, {looks} looks, {cheers} cheers, {closest} seconds apart");
+        assert!((20..100).contains(&falls), "{falls} falls in an hour");
+        assert!(looks * 2 > falls, "he should mind that you saw it");
+        assert!(cheers > 5, "it should work out in the end");
+        assert!(closest > 15.0, "a fall isn't funny if it never stops");
     }
 }

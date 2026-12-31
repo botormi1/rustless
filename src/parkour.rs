@@ -25,12 +25,12 @@ pub enum Landing {
     Roll,
     /// Land on the spot, on the balls of his feet, and stay there.
     Stick,
+    /// Flat on his face. He doesn't choose this one.
+    Nose,
+    /// Down on his bottom, with his feet in the air.
+    Bottom,
 }
 
-/// A gap that is worth a swing, about nine metres.
-const WIDE_GAP: f32 = 340.0;
-/// The price of climbing up or sliding down the rope.
-pub const ROPE_CLIMB: f32 = 25.0;
 /// Shorter flights than this leave no time for a trick.
 pub const TIME_FOR_A_TRICK: f32 = 0.38;
 
@@ -40,15 +40,10 @@ pub struct Condition {
     pub energy: f32,
     /// 0.0 is pure parkour, 1.0 is free running.
     pub style: f32,
-    /// How special the rope is right now. It drops to 0.0 when he uses it, and is back at
-    /// 1.0 after a long while.
-    pub rope_is_special: f32,
-    /// Where his last hook was, because the same swing again would be dull.
-    pub last_hook: Pos2,
-    /// 1.0 when one trick has followed the other, 0.0 when nothing has happened lately.
-    pub flow: f32,
-    /// Grows from 0.0 to 1.0 while he does no tricks, until he can't resist.
-    pub itch: f32,
+    /// How much he feels like playing, from 0.0 to 1.0.
+    pub playful: f32,
+    /// The price of the rope. It is low after he has failed the ordinary way.
+    pub rope: f32,
     /// How many times in a row he has just pulled himself up.
     pub pull_ups: u32,
 }
@@ -169,11 +164,11 @@ fn move_price(link: &Link, him: Condition) -> f32 {
         Way::Jump => {
             let (velocity, flight_time) = launch(link.leave, link.arrive);
             let risk = 1.0 * (1.0 - margin(velocity.x, false, him.energy)).powi(2);
-            // An itch makes a gap with time for a trick worth a detour.
+            // When he feels like playing, a gap with time for a trick is worth a detour.
             let calm = if flight_time > TIME_FOR_A_TRICK && link.arrive.y >= link.leave.y {
-                1.0 - 0.7 * him.itch
+                1.0 - 0.7 * him.playful
             } else {
-                1.0 + 1.5 * him.itch
+                1.0 + him.playful
             };
             calm * (flight_time + 0.1) + risk + drop_price(link) * (1.0 + tired)
         }
@@ -181,22 +176,9 @@ fn move_price(link: &Link, him: Condition) -> f32 {
         Way::PullUp => 1.4 + 1.5 * tired,
         Way::Reach => 0.6 + tired,
         Way::LowerDown => 1.0,
-        // Hands and feet come first. The rope has to earn its moment: a wide gap with
-        // only a long way around it, or the high point of a combo. It is never due.
-        Way::Swing(swing) => {
-            let across = (link.arrive.x - link.leave.x).abs();
-            let small_gap = (1.0 - across / WIDE_GAP).max(0.0);
-            let climbs = link.arrive.y < link.leave.y;
-            let same_again = swing.hook.distance(him.last_hook) < 300.0;
-            let dull = climbs || same_again;
-            14.0 - 10.0 * him.flow
-                + 20.0 * (1.0 - him.rope_is_special)
-                + 3.0 * tired
-                + 15.0 * small_gap
-                + if dull { 20.0 } else { 0.0 }
-        }
-        // Climbing a rope is slow and hard, so only when nothing else goes up there.
-        Way::ClimbRope | Way::SlideDownRope => ROPE_CLIMB,
+        // Hands and feet come first. The rope is for when those have failed him, or where
+        // they lead nowhere.
+        Way::Swing(_) | Way::ClimbRope | Way::SlideDownRope => him.rope,
     };
     // The freer his style, the more a whim can win over the shortest way.
     price + random_between(0.0, 0.3 + 1.2 * him.style)
@@ -253,8 +235,10 @@ pub fn chance_of_trick(him: Condition, margin: f32) -> f32 {
     if him.energy < 0.3 || margin < 0.1 {
         return 0.0;
     }
-    let usual = him.style.sqrt() * (0.4 + 0.5 * him.energy);
-    usual + (1.0 - usual) * him.itch * him.style.sqrt()
+    if him.playful <= 0.0 {
+        return 0.0;
+    }
+    him.style.sqrt() * (0.15 + 0.75 * him.playful)
 }
 
 /// Nobody judges the same drop exactly the same way twice.
@@ -308,10 +292,8 @@ mod tests {
         let him = |energy, style| Condition {
             energy,
             style,
-            rope_is_special: 1.0,
-            last_hook: Pos2::ZERO,
-            flow: 0.0,
-            itch: 0.0,
+            playful: 1.0,
+            rope: 40.0,
             pull_ups: 0,
         };
         assert_eq!(chance_of_trick(him(1.0, 0.0), 1.0), 0.0);

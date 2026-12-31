@@ -2,23 +2,28 @@
 //!
 //! This file opens the window, keeps time, and lets him out only while nobody uses the
 //! computer. The rest is split up like this:
-//! `world` is where he lives, `mind` decides, `parkour` picks
-//! his moves, `run` is his body, `pose` works out
-//! how that body looks, `recorded` holds moves of real people, `scarf` trails behind
-//! him, `windows` finds the windows, `eyes` finds what is in them, `desktop` turns them into a world, `draw` paints it
-//! all, and `topbar` is the icon at the top of the screen.
+//! `world` is where he lives, `mind` decides, `feelings` change his mind, `story` is what
+//! happens to him, and `route` and `parkour` find his way. `run` is his body, `pose` and
+//! `acting` work out how that body looks, `recorded` holds moves of real people, `rope`
+//! lets him swing, and `scarf` trails behind him. `windows` finds the windows, `eyes` finds
+//! what is in them, and `desktop` turns them into a world. `draw` paints it all, `topbar`
+//! is the icon at the top of the screen, and `start` makes sure that there is only one Run.
 
+mod acting;
 mod desktop;
 mod draw;
 mod eyes;
+mod feelings;
 mod mind;
 mod parkour;
 mod pose;
 mod recorded;
 mod rope;
+mod route;
 mod run;
 mod scarf;
 mod start;
+mod story;
 mod topbar;
 mod windows;
 mod world;
@@ -47,6 +52,16 @@ struct Options {
     style: f32,
     /// Run on the made-up busy screen instead of on the real windows.
     practice: bool,
+    /// Print a line about him whenever something happens to him.
+    diary: bool,
+}
+
+impl Options {
+    fn new_run(self, world: &World) -> Run {
+        let mut run = Run::new(world, self.style);
+        run.mind.keeps_diary = self.diary;
+        run
+    }
 }
 
 struct App {
@@ -72,7 +87,7 @@ struct App {
 impl App {
     fn new(size: egui::Vec2, options: Options, top_bar: TopBar) -> Self {
         let world = World::busy_screen(size);
-        let run = Run::new(&world, options.style);
+        let run = options.new_run(&world);
         Self {
             top_bar,
             options,
@@ -114,7 +129,7 @@ impl App {
         if self.options.practice {
             if size != self.world.size {
                 self.world = World::busy_screen(size);
-                self.run = Run::new(&self.world, self.options.style);
+                self.run = self.options.new_run(&self.world);
             }
             return;
         }
@@ -235,9 +250,11 @@ fn style_from_command_line() -> f32 {
 
 fn main() -> eframe::Result {
     start::replace_the_old_one();
+    let is_asked_for = |option: &str| std::env::args().any(|word| word == option);
     let options = Options {
         style: style_from_command_line(),
-        practice: std::env::args().any(|word| word == "--practice"),
+        practice: is_asked_for("--practice"),
+        diary: is_asked_for("--diary"),
     };
     // A see-through layer that fills the desktop and floats above other windows.
     // Clicks pass straight through it to whatever is underneath.

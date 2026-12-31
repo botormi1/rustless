@@ -272,15 +272,16 @@ mod tests {
             window(116.0, 494.0, 580.0, 384.0),
         ]);
         // Without any windows the top bar is all there is, and he has to find his way up.
-        for (name, desktop) in [
-            ("close", close),
-            ("wide gaps", wide_gaps),
-            ("nothing", desktop(&[])),
+        for (name, desktop, limit) in [
+            ("close", close, 0.65),
+            ("wide gaps", wide_gaps, 0.65),
+            // Here he plays at the bottom, and climbs all the way up as a treat.
+            ("nothing", desktop(&[]), 0.85),
         ] {
             let (seen, busiest) = live(name, &desktop);
             assert_eq!(seen, 1.0);
             assert!(
-                busiest < 0.65,
+                busiest < limit,
                 "he spends {busiest} of his time at one height"
             );
         }
@@ -306,7 +307,7 @@ mod tests {
         // Every now and then all of the text disappears, and he must cope.
         let worlds: [(World, &Desktop); 2] =
             [(world_from(&full), &full), (world_from(&empty), &empty)];
-        let mut run = Run::new(&worlds[0].0, 0.5);
+        let mut run = Run::new(&worlds[1].0, 0.5);
         for i in 0..200 {
             let (before, _) = &worlds[(i + 1) % 2];
             let (world, desktop) = &worlds[i % 2];
@@ -350,5 +351,34 @@ mod tests {
         live("small", &desktop(&[window(500.0, 300.0, 400.0, 300.0)]));
         let (seen, _) = live("mess", &desktop(&mess));
         assert!(seen > 0.8);
+    }
+
+    /// Something small changes far away from him. That is no reason to change his mind.
+    #[test]
+    fn he_keeps_his_goal() {
+        fastrand::seed(6);
+        let screen = |shift: f32| {
+            world_from(&desktop(&[
+                window(116.0, 494.0, 580.0, 384.0),
+                window(843.0 + shift, 478.0, 580.0, 385.0),
+            ]))
+        };
+        let mut world = screen(0.0);
+        let mut run = Run::new(&world, 0.5);
+        let mut lost = 0;
+        for i in 0..200 {
+            for _ in 0..fastrand::usize(300..1200) {
+                run.update(1.0 / 120.0, &world);
+            }
+            while !run.is_on_his_feet() {
+                run.update(1.0 / 120.0, &world);
+            }
+            let flag = run.mind.flag;
+            let next = screen((i % 5) as f32);
+            run.move_to(&world, &next);
+            world = next;
+            lost += i32::from(run.mind.flag.distance(flag) > 1.0);
+        }
+        assert!(lost < 5, "he lost his goal {lost} times");
     }
 }

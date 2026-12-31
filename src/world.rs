@@ -67,6 +67,18 @@ impl Perch {
         self.surface == Surface::Top
     }
 
+    /// Is there this much ground on both sides of `x`?
+    pub fn has_room_around(&self, x: f32, room: f32) -> bool {
+        x - room > self.first.x && x + room < self.last.x
+    }
+
+    /// Is this the same place in another world, give or take a little?
+    pub fn is_same_as(&self, other: &Perch) -> bool {
+        self.surface == other.surface
+            && self.first.distance(other.first) < 40.0
+            && self.last.distance(other.last) < 40.0
+    }
+
     pub fn is_under(&self) -> bool {
         self.surface == Surface::Under
     }
@@ -135,6 +147,12 @@ pub enum Way {
     SlideDownRope,
     /// Get hold of the top bar from close by, or get from there to a wall.
     Reach,
+}
+
+impl Way {
+    pub fn needs_rope(self) -> bool {
+        matches!(self, Way::Swing(_) | Way::ClimbRope | Way::SlideDownRope)
+    }
 }
 
 /// The side of a window, or a line between two panels.
@@ -757,6 +775,25 @@ impl World {
     pub fn bar_above(&self, flag: Pos2) -> Option<f32> {
         let bar = self.perches.iter().find(|p| p.is_under() && p.has(flag));
         bar.map(|bar| bar.first.y - BAR_HEIGHT)
+    }
+
+    /// Is there any way that ends right here?
+    pub fn has_link_to(&self, perch: usize, place: Pos2) -> bool {
+        let mut links = self.links.iter().flatten();
+        links.any(|link| link.to == perch && link.arrive.distance(place) < 1.0)
+    }
+
+    /// The top right below these feet, if he can fall that far without getting hurt.
+    pub fn ground_below(&self, feet: Pos2) -> Option<(usize, Pos2)> {
+        let below = self.perches.iter().enumerate().filter(|(_, perch)| {
+            let has_room = feet.x > perch.first.x + 45.0 && feet.x < perch.last.x - 45.0;
+            let depth = perch.first.y - feet.y;
+            perch.is_top() && has_room && (20.0..DEEPEST_DROP_FROM_WALL).contains(&depth)
+        });
+        let nearest = below.min_by(|a, b| a.1.first.y.total_cmp(&b.1.first.y))?;
+        let land = pos2(feet.x, nearest.1.first.y);
+        let column = Rect::from_min_max(feet, land).expand2(vec2(WALL_GAP - 1.0, -1.0));
+        (!self.hits_a_box(column, None)).then_some((nearest.0, land))
     }
 
     /// The bottom of the top bar, if there is one. He can't get above that.

@@ -27,9 +27,6 @@ pub static WALK: LazyLock<Recording> = recording!("walk");
 pub static WAIT: LazyLock<Recording> = recording!("wait");
 pub static WATCH: LazyLock<Recording> = recording!("watch");
 pub static YAWN: LazyLock<Recording> = recording!("yawn");
-pub static HAPPY: LazyLock<Recording> = recording!("happy");
-pub static LAUGH: LazyLock<Recording> = recording!("laugh");
-pub static WAVE: LazyLock<Recording> = recording!("wave");
 pub static DANGLE: LazyLock<Recording> = recording!("dangle");
 pub static CHIN: LazyLock<Recording> = recording!("chin");
 

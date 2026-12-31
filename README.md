@@ -29,7 +29,9 @@ The course in the picture is made up. Every hero needs a training montage.
   special occasions
 - Crawl through a low gap with what little dignity he has left
 - Run out of breath, sit down, and occasionally take a nap
-- Check the time, laugh at his own luck, and now and then wave at you
+- Hang from a window by one hand, just to show you that he can. Now and then he can't
+- Fall on his bottom, look whether you saw it, and act as if he had planned to lie there
+- Try again, with both hands this time, and cheer as if it was the first idea
 
 He is as good as a human can be, and not one bit better. He weighs every drop before
 he takes it, and his ankles are grateful. He is restless, not tireless. We've all
@@ -38,8 +40,8 @@ been there.
 ## Things Run can't do
 
 - **Follow a script.** He gets restless, tired and out of breath, and he makes his own
-  plans. How he runs, waves and yawns he learned from recordings of real people. The
-  climbing, jumping and flipping he works out on the spot. We don't know what he'll
+  plans. How he runs, waits and yawns he learned from recordings of real people. The
+  climbing, jumping, flipping and falling he works out on the spot. We don't know what he'll
   do next either.
 - **Snoop.** What you read or watch is none of his business. See
   [what he sees](#what-he-sees).
@@ -88,6 +90,13 @@ because of course he does.
 cargo run -- --style 1.0
 ```
 
+Wondering why he just did that? With `--diary` he tells you, one line at a time. It is all
+about him, and never about what is on your screen.
+
+```bash
+cargo run -- --diary
+```
+
 Then take your hands off the mouse and the keyboard. Run only comes out when he thinks
 you have left, and one touch makes him vanish. For now he waits 3 seconds. Click the
 little runner in the top bar to make him more patient, or to quit.
@@ -123,13 +132,17 @@ He lives on macOS. A holiday home on Windows is planned.
 | --- | --- |
 | `src/main.rs` | Opens a see-through layer over the desktop and keeps time |
 | `src/world.rs` | The boxes, and every way to get from one to another |
-| `src/mind.rs` | His feelings, his destination and his questionable plans |
+| `src/mind.rs` | What he wants, what he remembers, and what he does next |
+| `src/feelings.rs` | Pride, shame and four other reasons to do something silly |
+| `src/story.rs` | Everything that goes wrong, and how he takes it |
+| `src/route.rs` | The way to somewhere, and his questionable plans for it |
 | `src/parkour.rs` | His judgement: which move, which landing, and whether to show off |
 | `src/rope.rs` | The hook, the rope, and just enough physics to swing |
 | `src/run.rs` | His body, doing its best to carry out those plans |
 | `src/pose.rs` | Where his knees go |
+| `src/acting.rs` | Big poses for big moments |
 | `src/scarf.rs` | The scarf. It has its own file. It earned it |
-| `src/recorded.rs` | How real people run, wave and yawn, from the files in `src/moves` |
+| `src/recorded.rs` | How real people run, wait and yawn, from the files in `src/moves` |
 | `src/windows.rs` | Asks where your windows are, and how big the Dock is |
 | `src/eyes.rs` | Takes a look at the screen, and forgets the picture at once |
 | `src/desktop.rs` | Turns windows into things to climb |
@@ -148,7 +161,7 @@ None of this works yet, but Run has been told, and he is stretching.
 
 ## Thank you
 
-To the real people who ran, waved and yawned for Run, and to Carnegie Mellon University
+To the real people who ran, waited and yawned for Run, and to Carnegie Mellon University
 for sharing it:
 
 > The data used in this project was obtained from mocap.cs.cmu.edu. The database was
