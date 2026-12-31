@@ -14,6 +14,8 @@ mod desktop;
 mod draw;
 mod eyes;
 mod feelings;
+#[cfg(test)]
+mod glitches;
 mod mind;
 mod parkour;
 mod pose;
@@ -31,6 +33,7 @@ mod world;
 use desktop::Desktop;
 use eframe::egui;
 use run::Run;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use system_idle_time::get_idle_time;
 use topbar::TopBar;
@@ -75,6 +78,8 @@ struct App {
     /// Has anybody touched the computer since then?
     was_touched: bool,
     world: World,
+    /// A newer world that is still being built.
+    next_world: Option<mpsc::Receiver<World>>,
     run: Run,
     is_out: bool,
     last_look: Instant,
@@ -96,6 +101,7 @@ impl App {
             last_picture: Instant::now(),
             was_touched: false,
             world,
+            next_world: None,
             run,
             is_out: false,
             last_look: Instant::now(),
@@ -152,7 +158,7 @@ impl App {
         let rested = self.last_picture.elapsed() > TIME_BETWEEN_PICTURES;
         let may_be_new =
             !self.is_out || windows != self.desktop.windows || (self.was_touched && rested);
-        if !self.top_bar.eyes_open {
+        if !self.top_bar.eyes_open() {
             self.sight = None;
         } else if may_be_new || self.sight.is_none() {
             self.last_picture = Instant::now();
@@ -170,14 +176,35 @@ impl App {
             size,
             windows,
             things: to_his_units(sight.things),
+            sides: to_his_units(sight.sides),
             dock: to_his_units(dock.into_iter().collect()).pop(),
             top_bar: (found.top_bar - corner.y).max(0.0) / draw::SCALE,
         };
         if desktop != self.desktop {
-            let world = desktop::world_from(&desktop);
+            self.desktop = desktop.clone();
+            let (sender, receiver) = mpsc::channel();
+            self.next_world = Some(receiver);
+            // A world full of things takes a moment. He must not freeze meanwhile, so
+            // somebody else builds it.
+            let builder = std::thread::spawn(move || {
+                // If he has got an even newer world by then, nobody is listening.
+                let _ = sender.send(desktop::world_from(&desktop));
+            });
+            if !self.is_out {
+                // Nobody can see him yet, so he waits for it.
+                let _ = builder.join();
+                self.enter_next_world();
+            }
+        }
+    }
+
+    /// Goes over into the new world once it is ready.
+    fn enter_next_world(&mut self) {
+        let next = self.next_world.as_ref();
+        if let Some(Ok(world)) = next.map(|next| next.try_recv()) {
             self.run.move_to(&self.world, &world);
             self.world = world;
-            self.desktop = desktop;
+            self.next_world = None;
         }
     }
 
@@ -218,6 +245,9 @@ impl eframe::App for App {
             self.cover_screen(ui.ctx());
             self.look_around(ui.ctx(), still_for);
             self.is_out = true;
+        }
+        if self.run.is_on_his_feet() {
+            self.enter_next_world();
         }
         self.catch_up();
         draw::scene(ui.painter(), &self.world, &self.run);

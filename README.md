@@ -54,17 +54,19 @@ where your windows and the Dock are. macOS doesn't tell how wide the Dock is, so
 its icons: the apps you keep there and the ones that are open. That is all he needs to run
 along the edges.
 
-The first time you start him as a Mac app, he asks whether he may climb on text and icons
-too. You can change your mind in his menu. If you say yes, he gets eyes, and macOS asks
-you whether he may record the screen. If you say no, he carries on with the edges. If you
-say yes, this happens each time he looks:
+The first time you start him as a Mac app, he asks whether he may climb inside your apps
+too, on their buttons, boxes and text. You can change your mind in his menu. If you say
+no, he carries on with the edges. If you say yes, he gets eyes, and macOS asks you whether
+he may record the screen. Then this happens each time he looks:
 
 1. macOS hands him one picture of your windows and desktop icons, in memory.
 2. He turns it into a rough map. For each patch of 12 by 4 points it says "something" or
    "nothing". Normal text is too small to survive that. Very large headings could still be
    made out in the map, which is one more reason why it is never saved or sent.
-3. The picture is thrown away, and then the map. He keeps the places of the ledges he
-   found, until he looks again.
+3. He also looks for long straight lines, even faint ones: the edges of boxes, buttons
+   and panels. Only lines of 60 points or more count, and letters don't have those.
+4. The picture is thrown away, and then the map. He keeps the places of the ledges and
+   poles he found, until he looks again.
 
 He looks when he comes out, when a window moves, and at most every 15 seconds while you
 work next to him. He never saves a picture, never shows it and never sends it. His code
@@ -107,16 +109,20 @@ one.
 Want to film him? Choose "Always, even while you work" in the same menu. He stays out,
 and your clicks go straight through him.
 
-Want him to climb on text and icons? Build him as a Mac app of his own first, so that the
+Want him to climb inside your apps? Build him as a Mac app of his own first, so that the
 permission belongs to him alone and not to your whole Terminal:
 
 ```bash
 ./make-app.sh
 ```
 
-Then double-click `Rustless.app` in the `target` folder. He doesn't need the Terminal any
-more after that, and you can drag him to wherever you keep your apps. macOS sees every new build as a new app,
-so it will ask you again after an update.
+Then double-click `Rustless.app` in the `target` folder and say yes when he asks. The
+first line of his menu, "Climb inside your apps", shows whether he may. He doesn't need
+the Terminal any more after that, and you can drag him to wherever you keep your apps.
+
+macOS sees every new build as a new app, so it will ask you again after an update. If you
+build him often, create a code signing certificate called "Rustless local signing" in
+Keychain Access. `make-app.sh` uses it when it is there, and macOS then recognises him.
 
 Want to see the course from the picture? Send him to practice:
 
@@ -149,6 +155,7 @@ He lives on macOS. A holiday home on Windows is planned.
 | `src/draw.rs` | Paints everything |
 | `src/start.rs` | Makes sure there is only one Run, and remembers what you chose |
 | `src/topbar.rs` | The little runner in the top bar, and his menu |
+| `src/glitches.rs` | Tests that watch him for hours, looking for floating hands and sliding feet |
 
 New here? Start with `src/main.rs`, then read `src/mind.rs`.
 

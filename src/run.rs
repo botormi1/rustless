@@ -191,6 +191,8 @@ pub struct Run {
     pose: Pose,
     /// What is left of the previous pose. It fades, so poses flow into each other.
     leftover: Pose,
+    /// How far his legs hung over an edge. That fades too when he gets up from there.
+    legs_below: f32,
 }
 
 impl Run {
@@ -380,6 +382,7 @@ impl Run {
             next_blink: 2.0,
             pose: Pose::default(),
             leftover: Pose::default(),
+            legs_below: 0.0,
         }
     }
 
@@ -591,6 +594,8 @@ impl Run {
                     self.perch = to;
                     self.on_wall = true;
                     self.wall_below = world.perches[self.perch].wall_end - self.position.y;
+                    // The wall can go on above the ledge that he came from.
+                    self.edge_y = edge_of(&world.perches[to]);
                 }
                 progress >= 1.0
             }
@@ -880,9 +885,7 @@ impl Run {
         self.action = action;
         self.action_time = 0.0;
         // Keep the difference between the old pose and the new one, and let it fade.
-        self.leftover = self.pose.minus(Pose::of(self));
-        // A whole turn looks the same as no turn, so don't unwind it after a roll.
-        self.leftover.spin -= TAU * (self.leftover.spin / TAU).round();
+        self.leftover = self.pose.minus(Pose::of(self)).the_short_way();
     }
 
     fn move_towards(&mut self, x: f32, speed: f32, dt: f32) -> bool {
@@ -1304,6 +1307,7 @@ impl Run {
         self.leftover = self.leftover.plus(self.leftover, -fade(11.0, dt));
         let mut pose = Pose::of(self).plus(self.leftover, 1.0);
         pose.hold_the_edge(self);
+        pose.turn_legs_slowly(&self.pose, 40.0 * dt);
         self.pose = pose;
         // When one pose flows into another, a foot could dip into the floor.
         let on_the_floor = match self.action {
@@ -1317,7 +1321,10 @@ impl Run {
             _ => false,
         };
         if on_the_floor {
-            self.pose = self.pose.out_of_the_ground();
+            self.legs_below -= self.legs_below * fade(11.0, dt);
+            self.pose = self.pose.no_deeper_than(self.legs_below);
+        } else {
+            self.legs_below = self.pose.depth_in_the_ground().max(0.0);
         }
     }
 }

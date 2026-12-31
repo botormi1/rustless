@@ -49,7 +49,7 @@ impl Gesture {
 }
 
 /// The rope is only funny when it is rare.
-const TIME_BETWEEN_ROPES: f32 = 75.0;
+const TIME_BETWEEN_ROPES: f32 = 150.0;
 /// The price of the rope when he isn't in trouble: only where nothing else leads.
 pub const LAST_RESORT: f32 = 40.0;
 
@@ -102,7 +102,7 @@ impl Mind {
             last_mistake: 0.0,
             pull_ups: 0,
             pull_ups_since_show: 2,
-            last_long_climb: -100.0,
+            last_long_climb: -180.0,
             last_rope: -60.0,
             knows_the_time: false,
             destination: Destination {
@@ -146,10 +146,6 @@ impl Mind {
             }
         }
         self.tell("The place he wanted to go to is gone. He thinks of another one.");
-        self.destination = Destination {
-            perch: here,
-            place: position,
-        };
         self.choose_destination(world, here, position);
         self.take_flag();
     }
@@ -235,9 +231,9 @@ impl Mind {
             style: self.style,
             playful: self.feelings.playful(),
             rope: match self.trouble {
+                _ if self.clock - self.last_rope < TIME_BETWEEN_ROPES => f32::INFINITY,
                 Some(trouble) if trouble.tries > 1 => 3.0,
-                _ if self.clock - self.last_rope > TIME_BETWEEN_ROPES => LAST_RESORT,
-                _ => f32::INFINITY,
+                _ => LAST_RESORT,
             },
             pull_ups: self.pull_ups,
         }

@@ -1,7 +1,8 @@
 //! Turns the open windows into places to climb on.
 //!
 //! Run treats a window like a big picture frame. The parts of its edges that can be seen
-//! are ledges and poles, and the inside is open air. Nothing here is made up.
+//! are ledges and poles. When he may look, the boxes, lines and text inside are an
+//! obstacle course, and otherwise the inside is open air. Nothing here is made up.
 
 use crate::world::{Post, STANDING_ROOM, World};
 use eframe::egui::{Rect, Vec2, pos2};
@@ -17,6 +18,8 @@ const SHORTEST_LEDGE: f32 = 70.0;
 /// More would only keep the computer busy.
 const MOST_THINGS: usize = 90;
 const SHORTEST_POST: f32 = 130.0;
+const MOST_SIDES: usize = 20;
+const ROUNDEST_CORNER: f32 = 44.0;
 
 /// What the screen looks like, in Run's own units.
 #[derive(Clone, Default, PartialEq)]
@@ -26,6 +29,8 @@ pub struct Desktop {
     pub windows: Vec<Rect>,
     /// The upper edges of whatever his eyes have found: lines of text, buttons, icons.
     pub things: Vec<Rect>,
+    /// Upright lines that his eyes have found: the sides of boxes, and lines between panels.
+    pub sides: Vec<Rect>,
     /// Nothing at all when it is hidden or at the side.
     pub dock: Option<Rect>,
     /// How high the bar at the top is. It is solid, and so is the Dock.
@@ -42,9 +47,12 @@ pub fn world_from(desktop: &Desktop) -> World {
         solid.push(Rect::from_min_max(pos2(0.0, -5.0), corner));
     }
     let in_order = [&solid[..], &desktop.windows].concat();
-    let (edges, posts) = visible_edges(&in_order, solid.len(), size);
+    let (edges, mut posts) = visible_edges(&in_order, solid.len(), size);
     let mut boxes = [solid, edges].concat();
-    add_things(&mut boxes, &desktop.things, size);
+    let (mut things, mut sides) = (desktop.things.clone(), desktop.sides.clone());
+    square_corners(&mut things, &mut sides);
+    add_things(&mut boxes, &things, size);
+    add_sides(&mut posts, &sides, lowest_ceiling(&boxes), size);
     World::new(size, &boxes, &posts, false)
 }
 
@@ -83,6 +91,48 @@ fn add_things(ledges: &mut Vec<Rect>, things: &[Rect], size: Vec2) {
         for (left, right) in free_parts(whole, &taken, SHORTEST_LEDGE) {
             let corners = [pos2(left, y), pos2(right, y + EDGE_THICKNESS)];
             ledges.push(Rect::from_points(&corners));
+        }
+    }
+}
+
+/// A box with round corners has a gap between its top and its sides. Close it, so that he
+/// can climb from one to the other.
+fn square_corners(things: &mut [Rect], sides: &mut [Rect]) {
+    for side in sides {
+        let x = side.left();
+        // Straight lines have no height, and text has.
+        for thing in things.iter_mut().filter(|thing| thing.height() == 0.0) {
+            let y = thing.top();
+            let gap = (thing.left() - x).max(x - thing.right());
+            if !(0.0..ROUNDEST_CORNER).contains(&gap) {
+                continue;
+            }
+            if (side.top() - y).abs() < ROUNDEST_CORNER {
+                side.min.y = y;
+            } else if (side.bottom() - y).abs() < ROUNDEST_CORNER {
+                side.max.y = y;
+            } else {
+                continue;
+            }
+            thing.min.x = thing.min.x.min(x);
+            thing.max.x = thing.max.x.max(x);
+        }
+    }
+}
+
+/// Turns upright lines into poles, unless there is one already.
+fn add_sides(posts: &mut Vec<Post>, sides: &[Rect], highest: f32, size: Vec2) {
+    let most = posts.len() + MOST_SIDES;
+    for side in sides {
+        let x = side.left();
+        if x < 30.0 || x > size.x - 30.0 || posts.len() >= most {
+            continue;
+        }
+        let too_close = posts.iter().filter(|post| (post.x - x).abs() < 30.0);
+        let taken: Vec<_> = too_close.map(|post| (post.top, post.bottom)).collect();
+        let whole = (side.top().max(highest - STANDING_ROOM), side.bottom());
+        for (top, bottom) in free_parts(whole, &taken, SHORTEST_POST) {
+            posts.push(Post { x, top, bottom });
         }
     }
 }
@@ -171,6 +221,7 @@ mod tests {
             size: SIZE,
             windows: windows.to_vec(),
             things: vec![],
+            sides: vec![],
             dock: Some(window(490.0, 918.0, 532.0, 64.0)),
             top_bar: TOP_BAR,
         }
@@ -276,7 +327,7 @@ mod tests {
             ("close", close, 0.65),
             ("wide gaps", wide_gaps, 0.65),
             // Here he plays at the bottom, and climbs all the way up as a treat.
-            ("nothing", desktop(&[]), 0.85),
+            ("nothing", desktop(&[]), 0.93),
         ] {
             let (seen, busiest) = live(name, &desktop);
             assert_eq!(seen, 1.0);

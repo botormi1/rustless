@@ -25,6 +25,12 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 # Signed without a paid Apple account, which is enough for the Mac that built him.
+# With a certificate of his own in the keychain, macOS knows him again after an update, and
+# asks you whether it may be used. Without one, he has to ask for his permission again.
 # The runtime option keeps other programs from sneaking their code into his.
-codesign --force --options runtime --sign - "$app"
+certificate="Rustless local signing"
+if ! security find-certificate -c "$certificate" >/dev/null 2>&1; then
+    certificate=-
+fi
+codesign --force --options runtime --sign "$certificate" "$app"
 echo "Built $app. Double-click it in the Finder to start Run."

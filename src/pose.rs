@@ -102,7 +102,15 @@ impl Pose {
                     winding_up(time / crouch)
                 } else {
                     let progress = (time - crouch) / (seconds - crouch);
-                    Pose::between(tucked_reach(), crossing(0.25), smooth(progress))
+                    let up = Pose::between(tucked_reach(), crossing(0.25), smooth(progress));
+                    if crouch > 0.0 {
+                        // His arms swing up in front of him, all the way from behind.
+                        let crouched = winding_up(1.0);
+                        let all_the_way = up.plus(crouched, -1.0);
+                        crouched.plus(all_the_way, smooth((time - crouch) / 0.16))
+                    } else {
+                        up
+                    }
                 }
             }
             Action::Climb { .. } => climbing(run.stride, run.wall_below),
@@ -139,9 +147,9 @@ impl Pose {
         pose = Pose::between(pose, low, smooth(crawl));
         // Under a very low one he lies flat and wriggles through.
         pose = Pose::between(pose, squeezing(run.stride), smooth(crawl * run.flat));
-        if crawl > 0.0 {
-            pose = pose.out_of_the_ground();
-        }
+        // Bit by bit, because from an edge his legs hang down on purpose.
+        let depth = pose.depth_in_the_ground().max(0.0);
+        pose = pose.raised(depth * smooth(crawl));
         pose.lean += run.sway * (1.0 - crawl);
         // His eyes are already on the next target.
         pose.nod -= run.gaze;
@@ -172,6 +180,24 @@ impl Pose {
             }
             Action::Climb { .. } => self.reach_no_higher(edge, 1.0),
             _ => {}
+        }
+    }
+
+    /// When a foot passes close to the hip, the leg would turn around in an instant and
+    /// his knee would flip over. So no leg turns by more than `most`.
+    pub fn turn_legs_slowly(&mut self, before: &Pose, most: f32) {
+        let old_feet = [before.near_foot, before.far_foot];
+        for (foot, old) in [&mut self.near_foot, &mut self.far_foot]
+            .into_iter()
+            .zip(old_feet)
+        {
+            let leg = *foot - self.hip;
+            let old_angle = (old - before.hip).angle();
+            let turn = (leg.angle() - old_angle + PI).rem_euclid(TAU) - PI;
+            if turn.abs() > most {
+                let angle = old_angle + turn.clamp(-most, most);
+                *foot = self.hip + Vec2::angled(angle) * leg.length();
+            }
         }
     }
 
@@ -224,6 +250,19 @@ impl Pose {
         }
     }
 
+    /// For the difference between two poses. A whole turn looks the same as no turn, so
+    /// nothing has to go around further than half of one.
+    pub fn the_short_way(mut self) -> Pose {
+        for angle in [
+            &mut self.spin,
+            &mut self.near_arm.shoulder,
+            &mut self.far_arm.shoulder,
+        ] {
+            *angle -= TAU * (*angle / TAU).round();
+        }
+        self
+    }
+
     /// A pose part of the way from one to another.
     pub fn between(from: Pose, to: Pose, amount: f32) -> Pose {
         from.plus(to.minus(from), amount)
@@ -256,13 +295,14 @@ impl Pose {
         self.raised(self.depth_in_the_ground())
     }
 
-    /// Lifts him only if a part of him is in the ground.
-    pub fn out_of_the_ground(self) -> Pose {
-        self.raised(self.depth_in_the_ground().max(0.0))
+    /// Lifts him if a part of him is in the ground. `deep` is how far his legs may still
+    /// hang over an edge.
+    pub fn no_deeper_than(self, deep: f32) -> Pose {
+        self.raised((self.depth_in_the_ground() - deep).max(0.0))
     }
 
     /// How far his lowest part is below the ground, or above it if this is negative.
-    fn depth_in_the_ground(&self) -> f32 {
+    pub fn depth_in_the_ground(&self) -> f32 {
         let body = self.skeleton(Pos2::ZERO, 1.0);
         let limbs = [body.near_leg, body.far_leg, body.near_arm, body.far_arm];
         let lowest = limbs.as_flattened().iter().map(|point| point.y);
@@ -309,7 +349,12 @@ impl Pose {
 /// How much ground a pair of steps covers. Matching this to the speed is what
 /// keeps his feet from sliding.
 pub fn stride_length(speed: f32) -> f32 {
-    mix(46.0, 118.0, hurry(speed))
+    mix(41.0, 107.0, share_of_running(speed))
+}
+
+/// 0.0 when he walks, 1.0 when he runs.
+fn share_of_running(speed: f32) -> f32 {
+    smooth(hurry(speed) * 1.3)
 }
 
 /// 0.0 for a slow walk, 1.0 for a sprint.
@@ -345,7 +390,7 @@ fn striding(stride: f32, speed: f32) -> Pose {
     run.lean += 0.14;
     let mut walk = recorded::WALK.at_phase(stride);
     walk.lean += 0.1;
-    Pose::between(walk, run, smooth(hurry(speed) * 1.3))
+    Pose::between(walk, run, share_of_running(speed))
 }
 
 /// Anticipation: he sinks and swings his arms back before he jumps.
@@ -973,7 +1018,12 @@ fn gesturing(gesture: Gesture, time: f32, seconds: f32) -> Pose {
     let stand = standing();
 
     match gesture {
-        Gesture::LookAround => recorded::WAIT.at_time(time),
+        // The recorded person shuffles about, but his feet stay where they are.
+        Gesture::LookAround => Pose {
+            near_foot: stand.near_foot,
+            far_foot: stand.far_foot,
+            ..recorded::WAIT.at_time(time)
+        },
         Gesture::PeekDown => {
             let peek = Pose {
                 hip: vec2(-5.0, 26.0),
@@ -1097,7 +1147,7 @@ fn gesturing(gesture: Gesture, time: f32, seconds: f32) -> Pose {
         Gesture::Teeter => {
             // His arms row backwards while his body still wants to go forwards.
             let calm = 1.0 - smooth((time / seconds - 0.6) / 0.3);
-            let row = time * 15.0;
+            let row = time.min(0.6 * seconds) * 15.0;
             let teeter = Pose {
                 hip: vec2(-3.0, 27.0),
                 lean: 0.2 + 0.25 * (time * 6.0).sin(),
@@ -1121,7 +1171,7 @@ fn gesturing(gesture: Gesture, time: f32, seconds: f32) -> Pose {
                 teeter
             } else {
                 // The arms only have to go the short way back.
-                relieved.plus(teeter.minus(relieved), calm)
+                relieved.plus(teeter.minus(relieved).the_short_way(), calm)
             }
         }
         Gesture::Brace => {
@@ -1170,7 +1220,12 @@ pub fn arm_to(hip: Vec2, lean: f32, hand: Vec2) -> Arm {
 
 /// The same, for a hand that is measured from the shoulder.
 pub fn arm_from_shoulder(arm: Vec2) -> Arm {
-    let direction = arm.x.atan2(-arm.y);
+    let mut direction = arm.x.atan2(-arm.y);
+    // Straight up is in the middle of what he can do, so it must not be where the angles
+    // start again. That is behind his back.
+    if direction < -0.6 * PI {
+        direction += TAU;
+    }
     let bend = (arm.length() / (2.0 * HALF_ARM)).clamp(0.3, 1.0).acos();
     Arm {
         shoulder: direction - bend,

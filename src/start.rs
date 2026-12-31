@@ -81,15 +81,22 @@ pub fn replace_the_old_one() {}
 /// Asks whether he may look at the screen. macOS only asks its own question after a yes.
 #[cfg(target_os = "macos")]
 pub fn ask_about_eyes() -> bool {
-    const QUESTION: &str = r#"display dialog "Run can already climb on your windows. Would you like him to climb on text, icons and pictures too?
+    const QUESTION: &str = r#"display dialog "May Run climb inside your apps, on their buttons, boxes and text?
 
-For that he has to look at the screen, so macOS will ask you to allow screen recording. He only looks for places to stand on, and he forgets every picture at once. Nothing is saved or sent.
+For that he has to look at the screen, so macOS will ask you to allow screen recording. He only looks for places to stand on, and he forgets every picture at once. Nothing is saved or sent. Without it he only climbs on the edges of your windows.
 
-You can change this at any time in his menu in the top bar." with title "Rustless" buttons {"Not now", "Yes, let him look"} default button 1"#;
+macOS may show its settings. Switch on Rustless there, and then let it start him again." with title "Rustless" buttons {"Not now", "Yes, let him look"} default button 1"#;
     let answer = Command::new("/usr/bin/osascript")
         .args(["-e", QUESTION])
         .output();
     answer.is_ok_and(|answer| String::from_utf8_lossy(&answer.stdout).contains("Yes"))
+}
+
+/// Shows the page of the macOS settings where you can let him look.
+pub fn open_privacy_settings() {
+    const PAGE: &str =
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+    let _ = Command::new("/usr/bin/open").arg(PAGE).status();
 }
 
 #[cfg(not(target_os = "macos"))]

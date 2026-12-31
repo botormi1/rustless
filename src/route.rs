@@ -171,6 +171,14 @@ impl Mind {
     /// Thinks of a few places he hasn't been to for a while, and picks the one with the
     /// most fun way to get there.
     pub fn choose_destination(&mut self, world: &World, here: usize, position: Pos2) {
+        // If he finds no way to anywhere, he goes to the other end of where he is.
+        let ground = &world.perches[here];
+        let is_left = position.x < (ground.first.x + ground.last.x) / 2.0;
+        self.destination = Destination {
+            perch: here,
+            place: if is_left { ground.last } else { ground.first },
+        };
+        self.route.clear();
         let mut ideas = vec![];
         let is_high = |perch: &&usize| {
             let is_top = world.perches[**perch].is_top();
@@ -205,7 +213,7 @@ impl Mind {
             .clamp(3, 10)
             .min(if is_bare { 3 } else { high_places });
         // Where only the screen itself leads up, a trip to the top is something special.
-        let rarely_goes_up = is_bare && self.clock - self.last_long_climb < 150.0;
+        let rarely_goes_up = is_bare && self.clock - self.last_long_climb < 300.0;
         let mut looked_at = 0;
         let mut least_boredom = f32::INFINITY;
         let mut goes_far_up = false;
