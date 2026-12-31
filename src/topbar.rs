@@ -3,7 +3,7 @@
 //! From here you can choose how long Run waits before he comes out, or send him home.
 
 use crate::eyes;
-use crate::start::{Settings, ask_about_eyes};
+use crate::start::{Settings, ask_about_eyes, is_app};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
@@ -37,15 +37,18 @@ impl TopBar {
             // His very first time here.
             let settings = Settings {
                 wait: WAITS[0].1,
-                eyes: ask_about_eyes(),
+                eyes: is_app() && ask_about_eyes(),
             };
-            settings.save();
+            // From Terminal he hasn't asked yet, so the app still has to.
+            if is_app() {
+                settings.save();
+            }
             if settings.eyes {
                 eyes::ask_to_look();
             }
             settings
         });
-        let eyes_open = settings.eyes && eyes::may_look();
+        let eyes_open = is_app() && settings.eyes && eyes::may_look();
 
         let menu = Menu::new();
         menu.append(&MenuItem::new("Run comes out", false, None))?;
@@ -55,7 +58,12 @@ impl TopBar {
             menu.append(&choice)?;
             choices.push(choice);
         }
-        let look = CheckMenuItem::new("Climb on text and icons too", true, eyes_open, None);
+        let text = if is_app() {
+            "Climb on text and icons too"
+        } else {
+            "Climb on text and icons too (only in Rustless.app)"
+        };
+        let look = CheckMenuItem::new(text, is_app(), eyes_open, None);
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&look)?;
         let quit = MenuItem::new("Quit Rustless", true, None);
@@ -97,7 +105,10 @@ impl TopBar {
                 }
             }
             self.look.set_checked(self.eyes_open);
-            self.settings.save();
+            // Without a file, the app knows that it still has to ask about his eyes.
+            if is_app() || Settings::load().is_some() {
+                self.settings.save();
+            }
         }
         false
     }

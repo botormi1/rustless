@@ -50,6 +50,13 @@ fn own_name() -> Option<String> {
     Some(program.file_name()?.to_str()?.to_string())
 }
 
+/// Is this Rustless.app? Started from Terminal, macOS would give the permission to look at
+/// the screen to Terminal, and so to everything else that is started there.
+pub fn is_app() -> bool {
+    let program = std::env::current_exe().unwrap_or_default();
+    program.to_string_lossy().contains(".app/Contents/MacOS/")
+}
+
 /// There is only one Run. If another one is still here, even a frozen one, he has to go.
 #[cfg(unix)]
 pub fn replace_the_old_one() {
@@ -76,9 +83,9 @@ pub fn replace_the_old_one() {}
 pub fn ask_about_eyes() -> bool {
     const QUESTION: &str = r#"display dialog "Run can already climb on your windows. Would you like him to climb on text, icons and pictures too?
 
-For that he has to look at the screen, so macOS will ask you to allow screen recording. He only sees where things are, not what they say, and he forgets every picture at once. Nothing is saved or sent.
+For that he has to look at the screen, so macOS will ask you to allow screen recording. He only looks for places to stand on, and he forgets every picture at once. Nothing is saved or sent.
 
-You can change this at any time in his menu in the top bar." with title "Rustless" buttons {"Not now", "Yes, let him look"} default button 2"#;
+You can change this at any time in his menu in the top bar." with title "Rustless" buttons {"Not now", "Yes, let him look"} default button 1"#;
     let answer = Command::new("/usr/bin/osascript")
         .args(["-e", QUESTION])
         .output();

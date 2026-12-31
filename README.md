@@ -52,14 +52,15 @@ where your windows and the Dock are. macOS doesn't tell how wide the Dock is, so
 its icons: the apps you keep there and the ones that are open. That is all he needs to run
 along the edges.
 
-The first time you start him, he asks whether he may climb on text and icons too. You can
-change your mind in his menu. If you say yes, he gets eyes, and macOS asks you whether he
-may record the screen. If you say no, he carries on with the edges. If you
+The first time you start him as a Mac app, he asks whether he may climb on text and icons
+too. You can change your mind in his menu. If you say yes, he gets eyes, and macOS asks
+you whether he may record the screen. If you say no, he carries on with the edges. If you
 say yes, this happens each time he looks:
 
 1. macOS hands him one picture of your windows and desktop icons, in memory.
 2. He turns it into a rough map. For each patch of 12 by 4 points it says "something" or
-   "nothing". A letter is about as big as a patch, so there is nothing left to read.
+   "nothing". Normal text is too small to survive that. Very large headings could still be
+   made out in the map, which is one more reason why it is never saved or sent.
 3. The picture is thrown away, and then the map. He keeps the places of the ledges he
    found, until he looks again.
 
